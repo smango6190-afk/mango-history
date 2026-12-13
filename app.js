@@ -85,7 +85,7 @@ async function start(u, force) {
 /* ---------- catalog (names, groups, which items have a picture) ---------- */
 async function loadCatalog() {
   const all = []; let from = 0;
-  for (; ;) { const { data, error } = await sb.from('catalog').select('key,title,grp,brand,has_pic').range(from, from + 999); if (error || !data.length) break; all.push(...data); if (data.length < 1000) break; from += 1000 }
+  for (; ;) { const { data, error } = await sb.from('catalog').select('key,title,grp,brand,has_pic,img').range(from, from + 999); if (error || !data.length) break; all.push(...data); if (data.length < 1000) break; from += 1000 }
   cat = new Map(all.map(c => [c.key, c])); catKeys = [...cat.keys()].sort((a, b) => b.length - a.length); lookCache = new Map();
   draw();
 }
@@ -188,7 +188,7 @@ function draw() {
 }
 function card(r) {
   const k = lookKey(r.item); const c = k ? cat.get(k) : null;
-  const pic = c?.has_pic ? `<span class="ni lazy" data-k="${esc(k)}">mango</span>` : `<span class="ni">mango</span>`;
+  const pic = c?.img && /^https:\/\//.test(c.img) ? `<img loading="lazy" decoding="async" alt="" src="${esc(c.img)}">` : c?.has_pic ? `<span class="ni lazy" data-k="${esc(k)}">mango</span>` : `<span class="ni">mango</span>`;
   const desc = r.descr || c?.title || '';
   return `<article class="card"><div class="pic">${pic}${r.qty > 1 ? `<span class="qty">×${esc(r.qty)}</span>` : ''}</div><div class="info">
   <div class="item">${esc(r.item)}</div>${desc ? `<div class="desc">${esc(desc)}</div>` : ''}
@@ -333,9 +333,9 @@ $('batches').addEventListener('click', async e => {
 
 /* ---------- back end: pictures ---------- */
 async function picStat() {
-  const n = [...cat.values()].filter(c => c.has_pic).length;
+  const n = [...cat.values()].filter(c => c.has_pic || c.img).length;
   const { data } = await sb.rpc('missing_pics');
-  const miss = (data || []).filter(m => !cat.get(lookKey(m.item))?.has_pic);
+  const miss = (data || []).filter(m => { const c = cat.get(lookKey(m.item)); return !(c?.has_pic || c?.img) });
   $('picStat').textContent = `${n.toLocaleString()} pictures saved · ${miss.length >= 400 ? '400+' : miss.length} sold items still without a picture`;
   $('miss').innerHTML = miss.slice(0, 300).map(m => `<span>${esc(m.item)}</span>`).join('') || '<span>None — all set</span>';
 }
@@ -382,6 +382,43 @@ $('inSave').addEventListener('click', async () => {
   const es = []; for (const x of incoming) { let blob = null; if (typeof x.img === 'string' && /^data:image\/(png|jpe?g|webp|gif);base64,/.test(x.img)) blob = await (await fetch(x.img)).blob(); es.push({ key: x.key, blob, t: x.title, g: x.group, b: x.brand }) }
   await saveCatalog(es, $('pbar'), $('pmsg')); incoming = null; $('incoming').hidden = true; $('inSave').disabled = false;
 });
+
+/* ---------- back end: pictures from mangomens.com ---------- */
+const SHOP = 'https://mangomens.com';
+const z0 = s => String(s || '').replace(/^0+/, '');
+async function syncShop() {
+  const btn = $('shopSync'), msg = $('pmsg'), bar = $('pbar');
+  btn.disabled = true; msg.className = 'msg'; msg.textContent = 'Reading mangomens.com products…'; bar.style.width = '5%';
+  try {
+    const prods = [];
+    for (let p = 1; p < 40; p++) {
+      const r = await fetch(`${SHOP}/products.json?limit=250&page=${p}`); if (!r.ok) throw new Error('mangomens.com answered ' + r.status);
+      const j = await r.json(); if (!j.products.length) break; prods.push(...j.products); msg.textContent = `Reading mangomens.com products… ${prods.length}`;
+    }
+    const bySku = new Map();
+    for (const p of prods) for (const v of p.variants || []) if (v.sku) bySku.set(z0(v.sku), { p, v });
+    bar.style.width = '30%'; msg.textContent = 'Matching items by UPC…';
+    const { data: iu, error } = await sb.rpc('item_upcs'); if (error) throw error;
+    const rows = [];
+    for (const { item, upcs } of iu) {
+      let hit = null; for (const u of upcs || []) { hit = bySku.get(z0(u)); if (hit) break }
+      if (!hit) continue;
+      let src = hit.v.featured_image?.src || hit.p.images?.[0]?.src; if (!src || !/^https:\/\//.test(src)) continue;
+      src += (src.includes('?') ? '&' : '?') + 'width=400';
+      const old = cat.get(item) || {};
+      rows.push({ key: item, title: hit.p.title?.slice(0, 120) || old.title || null, grp: old.grp || hit.p.product_type || null, brand: old.brand || hit.p.vendor || null, has_pic: !!old.has_pic, img: src });
+    }
+    for (let i = 0; i < rows.length; i += 200) {
+      const r = await sb.from('catalog').upsert(rows.slice(i, i + 200)); if (r.error) throw r.error;
+      bar.style.width = (30 + 70 * Math.min(1, (i + 200) / rows.length)) + '%';
+    }
+    for (const r of rows) cat.set(r.key, r); catKeys = [...cat.keys()].sort((a, b) => b.length - a.length); lookCache = new Map();
+    msg.textContent = `Done: ${rows.length} of ${iu.length} items now have a picture from mangomens.com (${prods.length} website products read).`;
+    picStat(); draw();
+  } catch (e) { msg.textContent = 'Could not get pictures: ' + err(e); msg.className = 'msg err' }
+  bar.style.width = '100%'; btn.disabled = false;
+}
+$('shopSync').addEventListener('click', syncShop);
 
 /* ---------- back end: logins ---------- */
 const sb2 = createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: false, autoRefreshToken: false, storageKey: 'mango-history-add' } });

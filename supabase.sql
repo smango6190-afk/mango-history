@@ -234,3 +234,17 @@ $$;
 grant execute on function public.find_customers(text) to authenticated;
 
 select public.refresh_customers() as customers_built;
+-- pictures straight from mangomens.com (image address stored, no copy)
+alter table public.catalog add column if not exists img text;
+create or replace function public.item_upcs() returns table(item text, upcs text[]) language sql stable security invoker as $$
+  select upper(regexp_replace(item,'\s','','g')) as item,
+         (array_agg(upc order by n desc))[1:5] as upcs
+  from (select item, upc, sum(qty) n from public.sales where upc <> '' group by item, upc) t
+  group by 1
+$$;
+grant execute on function public.item_upcs() to authenticated;
+create or replace function public.missing_pics() returns table(item text, n bigint) language sql stable security invoker as $$
+  select s.item, sum(s.qty) from public.sales s
+  where not exists (select 1 from public.catalog c where (c.has_pic or c.img is not null) and c.key = upper(regexp_replace(s.item,'\s','','g')))
+  group by s.item order by 2 desc limit 400
+$$;
