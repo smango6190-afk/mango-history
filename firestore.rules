@@ -1,0 +1,21 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function isUser() { return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid)); }
+    function isAdmin() { return isUser() && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'; }
+    function firstSetup() { return signedIn() && !exists(/databases/$(database)/documents/config/setup); }
+
+    // list of names for the login screen (names only, no passwords)
+    match /public/{d} { allow read: if true; allow write: if isAdmin() || firstSetup(); }
+    match /config/setup { allow read: if true; allow create: if firstSetup(); }
+    match /users/{uid} {
+      allow read: if isUser();
+      allow write: if isAdmin() || (firstSetup() && request.auth.uid == uid && request.resource.data.role == 'admin');
+    }
+    match /sales/{d}   { allow read: if isUser(); allow write: if isAdmin(); }
+    match /batches/{d} { allow read: if isUser(); allow write: if isAdmin(); }
+    match /catalog/{d} { allow read: if isUser(); allow write: if isAdmin(); }
+    match /pics/{d}    { allow read: if isUser(); allow write: if isAdmin(); }
+  }
+}
