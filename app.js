@@ -1,5 +1,5 @@
-import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=3';
-import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=5';
+const { createClient } = window.supabase;
 
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -79,7 +79,7 @@ async function start(u, force) {
   me = data; canEdit = me.role === 'admin';
   $('login').hidden = true; $('hdr').hidden = false;
   $('navBack').hidden = !canEdit; $('logout').textContent = 'Log out (' + me.name + ')';
-  route(); loadCatalog(); totals(); refresh();
+  route(); showStart(); totals(); loadCatalog(); setTimeout(() => $('q').focus(), 50);
 }
 
 /* ---------- catalog (names, groups, which items have a picture) ---------- */
@@ -87,7 +87,7 @@ async function loadCatalog() {
   const all = []; let from = 0;
   for (; ;) { const { data, error } = await sb.from('catalog').select('key,title,grp,brand,has_pic').range(from, from + 999); if (error || !data.length) break; all.push(...data); if (data.length < 1000) break; from += 1000 }
   cat = new Map(all.map(c => [c.key, c])); catKeys = [...cat.keys()].sort((a, b) => b.length - a.length); lookCache = new Map();
-  if (list.length) drawList();
+  draw();
 }
 function lookKey(item) {
   const k = norm(item); if (!k) return null;
@@ -106,108 +106,112 @@ async function loadPic(el) {
   if (url && /^data:image\//.test(url)) { const img = new Image(); img.alt = ''; img.decoding = 'async'; img.src = url; el.replaceChildren(img) }
 }
 
-/* ---------- search ---------- */
-function args() {
-  return { q: st.phone ? null : (st.q.trim() || null), p_phone: st.phone || null, p_from: st.from || null, p_to: st.to || null, p_groups: st.groups.size ? [...st.groups] : null, p_brand: st.brand || null };
-}
+/* ---------- customer lookup (nothing loads until you search) ---------- */
+let cust = null, crow = [];            // selected customer + all their purchase lines
+const quick = [['All dates', ''], ['Last 30 days', 30], ['Last 90 days', 90], ['This year', 'y']];
+function qRange(i) { const x = quick[i]; if (x[1] === '') return ['', '']; const d = new Date(); if (x[1] === 'y') return [`${d.getFullYear()}-01-01`, '']; d.setDate(d.getDate() - x[1]); return [ymd(d), ''] }
 async function totals() {
-  const { data } = await sb.rpc('totals');
-  if (!data) return;
-  $('hint').textContent = data.lines ? `${(+data.customers).toLocaleString()} customers · ${(+data.lines).toLocaleString()} purchase lines · up to ${prettyDate(data.last)}` : 'No purchases uploaded yet.';
+  const { count } = await sb.from('customers').select('phone', { count: 'exact', head: true });
+  $('hint').textContent = count ? `${(+count).toLocaleString()} customers · type a phone number or name` : 'No purchases uploaded yet.';
 }
-async function refresh() {
+function sideState(on) { $('filters').classList.toggle('off', !on); $('dateSide').classList.toggle('off', !on) }
+function showStart(msg) {
+  cust = null; crow = []; sideState(false);
+  $('brands').innerHTML = ''; $('count').textContent = ''; $('more').hidden = true;
+  $('custBox').innerHTML = '';
+  $('list').innerHTML = `<div class="empty"><h2>${msg || 'Look up a customer'}</h2><p>Type a phone number (or part of it) or a customer name above.</p></div>`;
+}
+async function refresh() {  // called when the search box changes
   if (!me) return;
-  const my = ++seq; offset = 0;
+  const q = st.q.trim(); const my = ++seq;
+  if (q.replace(/\D/g, '').length < 3 && q.replace(/[^A-Za-z]/g, '').length < 2) { showStart(); return }
+  const { data, error } = await sb.rpc('find_customers', { q });
+  if (my !== seq) return;
+  if (error) { $('list').innerHTML = `<div class="empty"><h2>Could not search</h2><p>${esc(err(error))}</p></div>`; return }
+  if (!data.length) { showStart('No customer found'); return }
+  const d = digits(q);
+  const exact = data.find(c => c.phone === d || c.phone === d.slice(-10));
+  if (exact) return openCustomer(exact.phone);
+  if (data.length === 1) return openCustomer(data[0].phone);
+  cust = null; crow = []; sideState(false); $('brands').innerHTML = ''; $('count').textContent = ''; $('more').hidden = true; $('list').innerHTML = '';
+  $('custBox').innerHTML = `<p class="count">${data.length >= 30 ? '30+' : data.length} customers match — pick one</p><div class="pick">${data.map(c => `<button data-p="${esc(c.phone)}"><b>${esc(c.name || fmtPhone(c.phone))}</b><small>${esc(fmtPhone(c.phone))} · ${esc(c.items)} items · last ${esc(prettyDate(c.last))}</small></button>`).join('')}</div>`;
+}
+async function openCustomer(phone) {
+  const my = ++seq;
   $('list').style.opacity = .5;
-  const a = args();
-  const [rs, sm, ci] = await Promise.all([
-    sb.rpc('search_sales', { ...a, p_limit: PAGE + 1, p_offset: 0 }),
-    sb.rpc('search_summary', a),
-    st.phone ? sb.rpc('customer_info', { p_phone: st.phone }) : Promise.resolve({ data: null })
+  const [r, c] = await Promise.all([
+    sb.from('sales').select('id,d,item,color,size,qty,name,brand,grp,descr,upc').eq('phone', phone).order('d', { ascending: false }).order('id', { ascending: false }).limit(5000),
+    sb.from('customers').select('*').eq('phone', phone).maybeSingle()
   ]);
   if (my !== seq) return;
   $('list').style.opacity = 1;
-  if (rs.error) { $('list').innerHTML = `<div class="empty"><h2>Could not load</h2><p>${esc(err(rs.error))}</p></div>`; return }
-  more = rs.data.length > PAGE; list = rs.data.slice(0, PAGE); offset = list.length;
-  const s = sm.data || { groups: [], brands: [], customers: [], lines: 0, items: 0 };
-  // a text search that matches one customer jumps straight to that customer
-  if (!st.phone && st.q.trim() && s.customers.length === 1) { st.phone = s.customers[0].p; return refresh() }
-  drawFilters(s); drawCustomer(s, ci.data); drawList();
-  $('count').textContent = s.lines ? `${(+s.items).toLocaleString()} item${s.items == 1 ? '' : 's'} · ${(+s.lines).toLocaleString()} line${s.lines == 1 ? '' : 's'}` : '';
+  if (r.error) { $('list').innerHTML = `<div class="empty"><h2>Could not load</h2><p>${esc(err(r.error))}</p></div>`; return }
+  cust = c.data || { phone, name: r.data.find(x => x.name)?.name || '' }; crow = r.data;
+  st.groups.clear(); st.brand = ''; st.from = ''; st.to = ''; shown = 120;
+  sideState(true); draw();
 }
-async function loadMore() {
-  if (!more) return; more = false; const my = seq;
-  const { data } = await sb.rpc('search_sales', { ...args(), p_limit: PAGE * 2 + 1, p_offset: offset });
-  if (my !== seq || !data) return;
-  more = data.length > PAGE * 2; const add = data.slice(0, PAGE * 2); list = list.concat(add); offset += add.length; drawList();
-}
-let tmr;
-const soon = () => { clearTimeout(tmr); tmr = setTimeout(refresh, 220) };
-
-/* ---------- render ---------- */
-const quick = [['All dates', ''], ['Last 30 days', 30], ['Last 90 days', 90], ['This year', 'y']];
-function qRange(i) { const x = quick[i]; if (x[1] === '') return ['', '']; const d = new Date(); if (x[1] === 'y') return [`${d.getFullYear()}-01-01`, '']; d.setDate(d.getDate() - x[1]); return [ymd(d), ''] }
-function drawFilters(s) {
-  const gs = [...s.groups].sort((a, b) => a.g === 'Other' ? 1 : b.g === 'Other' ? -1 : a.g.localeCompare(b.g));
-  const total = gs.reduce((a, x) => a + (+x.n), 0);
-  $('groups').innerHTML = `<button class="gbtn ${st.groups.size ? '' : 'on'}" data-g="">All groups<b>${total}</b></button>` + gs.map(x => `<button class="gbtn ${st.groups.has(x.g) ? 'on' : ''}" data-g="${esc(x.g)}">${esc(x.g)}<b>${esc(x.n)}</b></button>`).join('');
+let shown = 120;
+const grpOf = r => r.grp || 'Other';
+function draw() {
+  if (!cust) return;
+  const inDate = r => (!st.from || r.d >= st.from) && (!st.to || r.d <= st.to);
+  const base = crow.filter(inDate);
+  // groups
+  const gc = new Map(); for (const r of base) gc.set(grpOf(r), (gc.get(grpOf(r)) || 0) + r.qty);
+  const gs = [...gc].sort((a, b) => a[0] === 'Other' ? 1 : b[0] === 'Other' ? -1 : a[0].localeCompare(b[0]));
+  const total = gs.reduce((a, x) => a + x[1], 0);
+  $('groups').innerHTML = `<button class="gbtn ${st.groups.size ? '' : 'on'}" data-g="">All groups<b>${total}</b></button>` + gs.map(([g, n]) => `<button class="gbtn ${st.groups.has(g) ? 'on' : ''}" data-g="${esc(g)}">${esc(g)}<b>${n}</b></button>`).join('');
+  // brands of the chosen group
+  const ing = base.filter(r => !st.groups.size || st.groups.has(grpOf(r)));
+  const bc = new Map(); for (const r of ing) if (r.brand) bc.set(r.brand, (bc.get(r.brand) || 0) + r.qty);
+  const bs = [...bc].sort((a, b) => b[1] - a[1]);
   const gname = st.groups.size ? [...st.groups][0] : '';
-  const bs = s.brands || [];
-  $('brands').innerHTML = `<div class="lbl">${gname ? esc(gname) + ' — brands' : 'All brands'}</div>` + (bs.length ? `<button class="bchip ${st.brand ? '' : 'on'}" data-b="">All brands</button>` + bs.map(x => `<button class="bchip ${st.brand === x.b ? 'on' : ''}" data-b="${esc(x.b)}">${esc(x.b)}<b>${esc(x.n)}</b></button>`).join('') : '');
+  $('brands').innerHTML = `<div class="lbl">${gname ? esc(gname) + ' — brands' : 'All brands'}</div>` + (bs.length ? `<button class="bchip ${st.brand ? '' : 'on'}" data-b="">All brands</button>` + bs.map(([b, n]) => `<button class="bchip ${st.brand === b ? 'on' : ''}" data-b="${esc(b)}">${esc(b)}<b>${n}</b></button>`).join('') : '');
   $('dates').innerHTML = quick.map((x, i) => { const [f, t] = qRange(i); return `<button class="dbtn ${st.from === f && st.to === t ? 'on' : ''}" data-qi="${i}">${x[0]}</button>` }).join('');
   $('dFrom').value = st.from; $('dTo').value = st.to;
+  // customer header
+  const all = crow;
+  $('custBox').innerHTML = `<div class="cust"><div><h2>${esc(cust.name || fmtPhone(cust.phone))}</h2><div class="ph">${esc(fmtPhone(cust.phone))}${all[0] ? ' · last visit ' + esc(prettyDate(all[0].d)) : ''}</div></div>
+    <div class="stats"><div><strong>${new Set(all.map(r => r.d)).size}</strong><span>visits</span></div><div><strong>${all.reduce((a, r) => a + r.qty, 0)}</strong><span>items</span></div></div>
+    <button class="btn ghost" id="backAll">New search</button></div>`;
+  // purchases
+  const list = ing.filter(r => !st.brand || r.brand === st.brand);
+  const items = list.reduce((a, r) => a + r.qty, 0);
+  $('count').textContent = `${items} item${items === 1 ? '' : 's'}`;
+  if (!list.length) { $('list').innerHTML = `<div class="empty"><h2>Nothing here</h2><p>No purchases match these filters.</p></div>`; $('more').hidden = true; return }
+  const perDay = new Map(); for (const r of list) perDay.set(r.d, (perDay.get(r.d) || 0) + r.qty);
+  let html = '', day = '', buf = [];
+  const flush = () => { if (buf.length) html += `<div class="grid">${buf.join('')}</div>`; buf = [] };
+  for (const r of list.slice(0, shown)) { if (r.d !== day) { flush(); day = r.d; const n = perDay.get(day); html += `<div class="day"><h3>${esc(prettyDate(day))}</h3><span>${n} item${n === 1 ? '' : 's'}</span></div>` } buf.push(card(r)) }
+  flush(); $('list').innerHTML = html; $('more').hidden = list.length <= shown;
+  for (const el of $('list').querySelectorAll('.lazy')) picIO.observe(el);
 }
-let custDays = {};
-function drawCustomer(s, ci) {
-  custDays = ci?.days || {};
-  if (st.phone && ci) {
-    $('custBox').innerHTML = `<div class="cust"><div><h2>${esc(ci.name || fmtPhone(st.phone))}</h2><div class="ph">${esc(fmtPhone(st.phone))}${ci.last ? ' · last visit ' + esc(prettyDate(ci.last)) : ''}</div></div>
-    <div class="stats"><div><strong>${esc(ci.visits)}</strong><span>visits</span></div><div><strong>${esc(ci.items)}</strong><span>items</span></div></div>
-    <button class="btn ghost" id="backAll">All customers</button></div>`;
-  } else if (st.q.trim() && s.customers.length > 1) {
-    $('custBox').innerHTML = `<div class="pick">${s.customers.slice(0, 40).map(c => `<button data-p="${esc(c.p)}"><b>${esc(c.n || fmtPhone(c.p))}</b><small>${esc(fmtPhone(c.p))} · ${esc(c.c)} items</small></button>`).join('')}</div>`;
-  } else $('custBox').innerHTML = '';
-}
-function card(r, showWho) {
+function card(r) {
   const k = lookKey(r.item); const c = k ? cat.get(k) : null;
   const pic = c?.has_pic ? `<span class="ni lazy" data-k="${esc(k)}">mango</span>` : `<span class="ni">mango</span>`;
   const desc = r.descr || c?.title || '';
   return `<article class="card"><div class="pic">${pic}${r.qty > 1 ? `<span class="qty">×${esc(r.qty)}</span>` : ''}</div><div class="info">
   <div class="item">${esc(r.item)}</div>${desc ? `<div class="desc">${esc(desc)}</div>` : ''}
   <div class="tags">${r.color ? `<span class="tag">${esc(r.color)}</span>` : ''}${r.size ? `<span class="tag size">Size ${esc(r.size)}</span>` : ''}${r.brand ? `<span class="tag">${esc(r.brand)}</span>` : ''}</div>
-  ${showWho ? `<div class="who">${esc(prettyDate(r.d))} · <button data-p="${esc(r.phone)}">${esc(r.name || fmtPhone(r.phone))}</button></div>` : ''}
   </div></article>`;
 }
-function drawList() {
-  if (!list.length) {
-    const none = !st.q && !st.phone && !st.groups.size && !st.from && !st.to && !st.brand;
-    $('list').innerHTML = none ? `<div class="empty"><h2>No purchases yet</h2><p>${canEdit ? 'Open the back end and upload the VRP export.' : 'Purchases show here once an admin uploads the weekly sheet.'}</p></div>` : `<div class="empty"><h2>Nothing found</h2><p>Try another phone number, or clear the filters.</p></div>`;
-    $('more').hidden = true; return;
-  }
-  let html = '', day = '', buf = [];
-  const flush = () => { if (buf.length) html += `<div class="grid">${buf.join('')}</div>`; buf = [] };
-  if (st.phone) {
-    for (const r of list) { if (r.d !== day) { flush(); day = r.d; const n = custDays[day] || ''; html += `<div class="day"><h3>${esc(prettyDate(day))}</h3><span>${n ? esc(n) + ' item' + (n == 1 ? '' : 's') : ''}</span></div>` } buf.push(card(r, false)) }
-  } else for (const r of list) buf.push(card(r, true));
-  flush(); $('list').innerHTML = html; $('more').hidden = !more;
-  for (const el of $('list').querySelectorAll('.lazy')) picIO.observe(el);
-}
+let tmr;
+const soon = () => { clearTimeout(tmr); tmr = setTimeout(refresh, 250) };
 
 /* ---------- events (front) ---------- */
-$('q').addEventListener('input', () => { st.q = $('q').value; st.phone = ''; soon() });
-$('sform').addEventListener('submit', e => { e.preventDefault(); st.q = $('q').value; st.phone = ''; refresh(); $('q').blur() });
-$('groups').addEventListener('click', e => { const b = e.target.closest('[data-g]'); if (!b) return; const g = b.dataset.g; const same = st.groups.has(g); st.groups.clear(); if (g && !same) st.groups.add(g); st.brand = ''; refresh() });
-$('brands').addEventListener('click', e => { const b = e.target.closest('[data-b]'); if (!b) return; st.brand = b.dataset.b === st.brand ? '' : b.dataset.b; refresh() });
-$('dates').addEventListener('click', e => { const b = e.target.closest('[data-qi]'); if (!b) return;[st.from, st.to] = qRange(+b.dataset.qi); refresh() });
-$('dFrom').addEventListener('change', e => { st.from = e.target.value; refresh() });
-$('dTo').addEventListener('change', e => { st.to = e.target.value; refresh() });
-$('clearAll').addEventListener('click', () => { Object.assign(st, { q: '', phone: '', from: '', to: '', brand: '' }); st.groups.clear(); $('q').value = ''; refresh() });
+$('q').addEventListener('input', () => { st.q = $('q').value; soon() });
+$('sform').addEventListener('submit', e => { e.preventDefault(); clearTimeout(tmr); st.q = $('q').value; refresh(); $('q').blur() });
+$('groups').addEventListener('click', e => { const b = e.target.closest('[data-g]'); if (!b) return; const g = b.dataset.g; const same = st.groups.has(g); st.groups.clear(); if (g && !same) st.groups.add(g); st.brand = ''; draw() });
+$('brands').addEventListener('click', e => { const b = e.target.closest('[data-b]'); if (!b) return; st.brand = b.dataset.b === st.brand ? '' : b.dataset.b; draw() });
+$('dates').addEventListener('click', e => { const b = e.target.closest('[data-qi]'); if (!b) return;[st.from, st.to] = qRange(+b.dataset.qi); draw() });
+$('dFrom').addEventListener('change', e => { st.from = e.target.value; draw() });
+$('dTo').addEventListener('change', e => { st.to = e.target.value; draw() });
+$('clearAll').addEventListener('click', () => { st.from = ''; st.to = ''; st.brand = ''; st.groups.clear(); draw() });
 $('front').addEventListener('click', e => {
-  const b = e.target.closest('[data-p]'); if (b) { st.phone = b.dataset.p; st.groups.clear(); st.brand = ''; refresh(); $('appBody').scrollIntoView({ behavior: 'smooth' }) }
-  if (e.target.id === 'backAll') { st.phone = ''; st.q = ''; $('q').value = ''; refresh() }
+  const b = e.target.closest('[data-p]'); if (b) openCustomer(b.dataset.p);
+  if (e.target.id === 'backAll') { st.q = ''; $('q').value = ''; showStart(); $('q').focus() }
 });
-$('more').addEventListener('click', loadMore);
-new IntersectionObserver(es => { if (es[0].isIntersecting && !$('more').hidden) loadMore() }).observe($('more'));
+$('more').addEventListener('click', () => { shown += 240; draw() });
 
 /* ---------- routing ---------- */
 function route() {
@@ -312,7 +316,7 @@ $('saveX').addEventListener('click', async () => {
     const dup = out.length - added;
     $('xmsg').textContent = `Saved ${added.toLocaleString()} new purchases from ${parsed.file}.${dup ? ` ${dup.toLocaleString()} were already saved and skipped.` : ''}`;
     $('mapBox').hidden = true; $('xfile').value = ''; parsed = null;
-    renderBatches(); totals(); refresh(); picStat();
+    await sb.rpc('refresh_customers'); renderBatches(); totals(); picStat();
   } catch (e) { $('xmsg').textContent = 'Save failed: ' + err(e); $('xmsg').className = 'msg err'; $('saveX').disabled = false }
 });
 async function renderBatches() {
@@ -324,7 +328,7 @@ $('batches').addEventListener('click', async e => {
   if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Tap again to remove'; return }
   b.disabled = true;
   const r = await sb.from('batches').delete().eq('id', b.dataset.del);
-  if (r.error) { b.textContent = 'Failed' } else { renderBatches(); totals(); refresh() }
+  if (r.error) { b.textContent = 'Failed' } else { await sb.rpc('refresh_customers'); renderBatches(); totals() }
 });
 
 /* ---------- back end: pictures ---------- */
@@ -358,7 +362,7 @@ async function saveCatalog(entries, bar, msg) {
   }
   catKeys = [...cat.keys()].sort((a, b) => b.length - a.length); lookCache = new Map();
   msg.textContent = `Saved ${saved} item${saved === 1 ? '' : 's'}.${fail ? ` ${fail} could not be saved.` : ''}`; msg.className = 'msg' + (fail ? ' err' : '');
-  picStat(); drawList();
+  picStat(); draw();
 }
 $('pfiles').addEventListener('change', async e => {
   const fs = [...e.target.files]; if (!fs.length) return;

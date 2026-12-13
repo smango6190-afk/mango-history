@@ -6,6 +6,8 @@
 <title>Mango purchase history</title>
 <meta name="robots" content="noindex,nofollow">
 <link rel="icon" href="logo.png">
+<link rel="preconnect" href="https://nzcfshgrbapgeeblusdl.supabase.co">
+<link rel="preconnect" href="https://cdn.jsdelivr.net">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Jost:wght@400;500;600&family=Source+Sans+3:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -89,6 +91,7 @@ header nav a:hover{background:var(--sand2)}
 .dbtn.on{background:var(--brown);color:#fff;border-color:var(--brown)}
 .dfield{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mute);margin-top:12px}
 .dfield input{border:1px solid var(--line);background:#fff;border-radius:10px;padding:9px 10px;min-height:44px;color:var(--ink)}
+.side.off>*{visibility:hidden}
 .clear{margin-top:16px;width:100%;border:0;background:none;color:var(--acc);font-weight:600;min-height:44px}
 @media(max-width:1000px){
  .app{grid-template-columns:minmax(0,1fr)}
@@ -100,10 +103,11 @@ header nav a:hover{background:var(--sand2)}
  .gbtn,.dbtn{flex:none;width:auto}
  .dfield{display:none}
  .clear{display:none}
+ .side.off{display:none}
 }
 </style>
 <div class="app" id="appBody">
-  <aside class="side" id="filters">
+  <aside class="side off" id="filters">
     <h3>Main groups</h3>
     <div class="glist" id="groups"></div>
   </aside>
@@ -161,7 +165,7 @@ main{padding:18px 22px 50px}
     <button class="more" id="more" hidden>Show more</button>
   </main>
 
-  <aside class="side right" id="dateSide">
+  <aside class="side right off" id="dateSide">
     <h3>Date</h3>
     <div class="dlist" id="dates"></div>
     <label class="dfield">From<input type="date" id="dFrom"></label>
@@ -245,6 +249,7 @@ th{color:var(--mute);font-weight:600}
   </div>
 </section>
 </div>
-<script type="module" src="app.js?v=4"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script type="module" src="app.js?v=5"></script>
 </body>
 </html>

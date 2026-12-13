@@ -191,3 +191,46 @@ returns boolean language sql stable as $$
             else (select bool_and(s.hay like '%'||w||'%') from unnest(regexp_split_to_array(lower(trim(q)),'\s+')) w)
           end))
 $$;
+-- Fast customer lookup: one small row per customer
+create table if not exists public.customers (
+  phone text primary key,
+  name text,
+  items int,
+  visits int,
+  last date,
+  hay text
+);
+create index if not exists customers_hay on public.customers using gin (hay gin_trgm_ops);
+create index if not exists customers_last on public.customers (last desc);
+alter table public.customers enable row level security;
+drop policy if exists r_customers on public.customers; create policy r_customers on public.customers for select to authenticated using (is_member());
+drop policy if exists w_customers on public.customers; create policy w_customers on public.customers for all to authenticated using (is_admin()) with check (is_admin());
+grant select, insert, update, delete on public.customers to authenticated;
+
+create or replace function public.refresh_customers() returns int language plpgsql security definer set search_path = public as $$
+declare n int;
+begin
+  if not is_admin() and auth.uid() is not null then raise exception 'admins only'; end if;
+  delete from customers where true;
+  insert into customers (phone, name, items, visits, last, hay)
+    select phone, max(nullif(name,'')), sum(qty), count(distinct d), max(d),
+           lower(coalesce(max(nullif(name,'')),'') || ' ' || phone)
+    from sales group by phone;
+  get diagnostics n = row_count;
+  return n;
+end $$;
+revoke execute on function public.refresh_customers() from public, anon;
+grant execute on function public.refresh_customers() to authenticated;
+
+create or replace function public.find_customers(q text) returns setof public.customers language sql stable security invoker as $$
+  select c.* from public.customers c
+  where case when regexp_replace(q,'\D','','g') ~ '^\d{3,}$' and q !~ '[A-Za-z]'
+          then c.phone like '%' || regexp_replace(q,'\D','','g') || '%'
+          else (select bool_and(c.hay like '%' || w || '%') from unnest(regexp_split_to_array(lower(trim(q)), '\s+')) w)
+        end
+  order by c.last desc nulls last
+  limit 30
+$$;
+grant execute on function public.find_customers(text) to authenticated;
+
+select public.refresh_customers() as customers_built;
