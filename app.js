@@ -5,7 +5,7 @@ const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const norm = v => String(v ?? '').toUpperCase().replace(/\s+/g, '').trim();
 const digits = v => String(v ?? '').replace(/\D/g, '');
-const fmtPhone = p => { const d = p.length > 10 ? p.slice(-10) : p; return d.length === 10 ? `(${d.slice(0, 3)}) ${d.slice(3, 6)}-${d.slice(6)}` : p };
+const fmtPhone = p => p.length === 10 ? `(${p.slice(0, 3)}) ${p.slice(3, 6)}-${p.slice(6)}` : (p.startsWith('011') ? '+' + p.slice(3) : p);
 const pad = n => String(n).padStart(2, '0');
 const ymd = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const prettyDate = s => { const [y, m, d] = String(s).split('-').map(Number); if (!y) return s; return new Date(y, m - 1, d).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }) };
@@ -236,7 +236,7 @@ const FIELDS = [
   ['ds', 'Description', [/^description$/, /desc|title/]],
   ['u', 'UPC', [/^upc$/, /barcode/]],
   ['rc', 'Receipt #', [/^receiptno$/, /receipt|invoice|trans/]],
-  ['ln2', 'Line #', [/^line$/]],
+  ['ln2', 'Line #', [/^line$/, /^lineitem$/, /^line(no|#)?$/]],
 ];
 let parsed = null, mapping = {};
 function loadXLSX() { return window.XLSX ? Promise.resolve() : new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js'; s.onload = ok; s.onerror = () => no(new Error('Could not load the Excel reader')); document.head.appendChild(s) }) }
@@ -266,12 +266,13 @@ function drawMap() {
   $('map').innerHTML = FIELDS.map(([k, l]) => `<label>${l}<select data-k="${k}"><option value="">—</option>${parsed.head.map((h, i) => `<option value="${i}" ${mapping[k] === i ? 'selected' : ''}>${esc(h || 'Column ' + (i + 1))}</option>`).join('')}</select></label>`).join('');
   drawPrev();
 }
+const normPhone = v => { const x = digits(v); return x.length === 11 && x[0] === '1' ? x.slice(1) : x };
 const clean = v => String(v ?? '').replace(/\s+/g, ' ').trim();
 function convert() {
   const out = []; let bad = 0, ret = 0;
   parsed.data.forEach((r, idx) => {
     const g = k => mapping[k] === undefined ? '' : r[mapping[k]];
-    const phone = digits(g('p')).slice(-10), d = toDate(g('d')), item = clean(g('it')), qty = Number(g('q')) || 1;
+    const phone = normPhone(g('p')), d = toDate(g('d')), item = clean(g('it')), qty = Number(g('q')) || 1;
     if (!phone || !d || !item) { bad++; return }
     if (qty <= 0) { ret++; return }
     let size = clean(g('s')); if (/^n\/?a$/i.test(size)) size = '';
