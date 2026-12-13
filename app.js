@@ -252,7 +252,7 @@ async function readFile(f) {
   $('xmsg').textContent = 'Reading ' + f.name + '…'; $('xmsg').className = 'msg';
   try {
     await loadXLSX();
-    const wb = XLSX.read(await f.arrayBuffer(), { cellDates: true });
+    const wb = XLSX.read(await f.arrayBuffer(), { cellDates: false, raw: /\.(csv|txt)$/i.test(f.name) });
     const aoa = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: '' });
     const hi = aoa.findIndex(r => r.filter(x => String(x).trim()).length >= 3); if (hi < 0) throw new Error('The sheet looks empty');
     const head = aoa[hi].map(h => String(h).trim());
