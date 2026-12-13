@@ -161,3 +161,33 @@ revoke execute on function public.admin_delete_user(uuid) from public, anon;
 grant execute on function public.admin_set_password(uuid,text) to authenticated;
 grant execute on function public.admin_delete_user(uuid) to authenticated;
 grant execute on function public.search_sales, public.search_summary, public.customer_info, public.totals, public.missing_pics, public.is_member, public.is_admin to authenticated;
+-- brands list follows the selected group, with item counts
+create or replace function public.search_summary(q text default null, p_phone text default null, p_from date default null, p_to date default null,
+  p_groups text[] default null, p_brand text default null)
+returns json language sql stable security invoker as $$
+  with base as (select s.* from public.sales s where public._match(s,q,p_phone,p_from,p_to,null,null)),
+       g as (select * from base b where (p_groups is null or cardinality(p_groups)=0 or coalesce(nullif(b.grp,''),'Other') = any(p_groups))),
+       f as (select * from g where (p_brand is null or p_brand='' or g.brand = p_brand))
+  select json_build_object(
+    'lines', (select count(*) from f),
+    'items', (select coalesce(sum(qty),0) from f),
+    'groups', (select coalesce(json_agg(json_build_object('g',x.g,'n',x.n) order by x.g),'[]') from (select coalesce(nullif(grp,''),'Other') g, sum(qty) n from base group by 1) x),
+    'brands', (select coalesce(json_agg(json_build_object('b',y.b,'n',y.n) order by y.n desc, y.b),'[]') from (select brand b, sum(qty) n from g where brand <> '' group by brand) y),
+    'customers', (select coalesce(json_agg(json_build_object('p',z.phone,'n',z.name,'c',z.c) order by z.c desc),'[]') from
+        (select phone, max(name) name, sum(qty) c from f group by phone order by sum(qty) desc limit 41) z)
+  )
+$$;
+-- "Other" group button should match rows with no group
+create or replace function public._match(s public.sales, q text, p_phone text, p_from date, p_to date, p_groups text[], p_brand text)
+returns boolean language sql stable as $$
+  select (p_phone is null or s.phone = p_phone)
+     and (p_from is null or s.d >= p_from)
+     and (p_to is null or s.d <= p_to)
+     and (p_groups is null or cardinality(p_groups) = 0 or coalesce(nullif(s.grp,''),'Other') = any(p_groups))
+     and (p_brand is null or p_brand = '' or s.brand = p_brand)
+     and (q is null or q = '' or p_phone is not null or (
+          case when regexp_replace(q,'\D','','g') ~ '^\d{3,}$' and q !~ '[A-Za-z]'
+            then s.phone like '%'||regexp_replace(q,'\D','','g')||'%' or s.upc = regexp_replace(q,'\D','','g') or upper(s.item) like '%'||upper(q)||'%'
+            else (select bool_and(s.hay like '%'||w||'%') from unnest(regexp_split_to_array(lower(trim(q)),'\s+')) w)
+          end))
+$$;

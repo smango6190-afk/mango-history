@@ -1,4 +1,4 @@
-import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js?v=3';
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm';
 
 const $ = id => document.getElementById(id);
@@ -23,7 +23,7 @@ let list = [], offset = 0, more = false, seq = 0;
 
 /* ---------- login ---------- */
 async function showLogin(msg = '') {
-  $('login').hidden = false; $('hdr').hidden = true; $('front').hidden = true; $('filters').hidden = true; $('backend').hidden = true;
+  $('login').hidden = false; $('hdr').hidden = true;
   $('lerr').textContent = 'Loading…';
   const { data, error } = await sb.rpc('login_names');
   if (error) { $('lerr').textContent = 'Cannot reach the database: ' + err(error); return }
@@ -149,9 +149,12 @@ const quick = [['All dates', ''], ['Last 30 days', 30], ['Last 90 days', 90], ['
 function qRange(i) { const x = quick[i]; if (x[1] === '') return ['', '']; const d = new Date(); if (x[1] === 'y') return [`${d.getFullYear()}-01-01`, '']; d.setDate(d.getDate() - x[1]); return [ymd(d), ''] }
 function drawFilters(s) {
   const gs = [...s.groups].sort((a, b) => a.g === 'Other' ? 1 : b.g === 'Other' ? -1 : a.g.localeCompare(b.g));
-  $('groups').innerHTML = `<button class="chip ${st.groups.size ? '' : 'on'}" data-g="">All</button>` + gs.map(x => `<button class="chip ${st.groups.has(x.g) ? 'on' : ''}" data-g="${esc(x.g)}">${esc(x.g)}<b>${esc(x.n)}</b></button>`).join('');
-  $('brand').innerHTML = '<option value="">All brands</option>' + s.brands.map(b => `<option ${b === st.brand ? 'selected' : ''}>${esc(b)}</option>`).join('');
-  $('dates').innerHTML = quick.map((x, i) => { const [f, t] = qRange(i); return `<button class="chip ${st.from === f && st.to === t ? 'on' : ''}" data-qi="${i}">${x[0]}</button>` }).join('');
+  const total = gs.reduce((a, x) => a + (+x.n), 0);
+  $('groups').innerHTML = `<button class="gbtn ${st.groups.size ? '' : 'on'}" data-g="">All groups<b>${total}</b></button>` + gs.map(x => `<button class="gbtn ${st.groups.has(x.g) ? 'on' : ''}" data-g="${esc(x.g)}">${esc(x.g)}<b>${esc(x.n)}</b></button>`).join('');
+  const gname = st.groups.size ? [...st.groups][0] : '';
+  const bs = s.brands || [];
+  $('brands').innerHTML = `<div class="lbl">${gname ? esc(gname) + ' — brands' : 'All brands'}</div>` + (bs.length ? `<button class="bchip ${st.brand ? '' : 'on'}" data-b="">All brands</button>` + bs.map(x => `<button class="bchip ${st.brand === x.b ? 'on' : ''}" data-b="${esc(x.b)}">${esc(x.b)}<b>${esc(x.n)}</b></button>`).join('') : '');
+  $('dates').innerHTML = quick.map((x, i) => { const [f, t] = qRange(i); return `<button class="dbtn ${st.from === f && st.to === t ? 'on' : ''}" data-qi="${i}">${x[0]}</button>` }).join('');
   $('dFrom').value = st.from; $('dTo').value = st.to;
 }
 let custDays = {};
@@ -167,7 +170,7 @@ function drawCustomer(s, ci) {
 }
 function card(r, showWho) {
   const k = lookKey(r.item); const c = k ? cat.get(k) : null;
-  const pic = c?.has_pic ? `<span class="ni lazy" data-k="${esc(k)}">MANGO</span>` : `<span class="ni">MANGO</span>`;
+  const pic = c?.has_pic ? `<span class="ni lazy" data-k="${esc(k)}">mango</span>` : `<span class="ni">mango</span>`;
   const desc = r.descr || c?.title || '';
   return `<article class="card"><div class="pic">${pic}${r.qty > 1 ? `<span class="qty">×${esc(r.qty)}</span>` : ''}</div><div class="info">
   <div class="item">${esc(r.item)}</div>${desc ? `<div class="desc">${esc(desc)}</div>` : ''}
@@ -193,14 +196,14 @@ function drawList() {
 /* ---------- events (front) ---------- */
 $('q').addEventListener('input', () => { st.q = $('q').value; st.phone = ''; soon() });
 $('sform').addEventListener('submit', e => { e.preventDefault(); st.q = $('q').value; st.phone = ''; refresh(); $('q').blur() });
-$('groups').addEventListener('click', e => { const b = e.target.closest('[data-g]'); if (!b) return; const g = b.dataset.g; if (!g) st.groups.clear(); else st.groups.has(g) ? st.groups.delete(g) : st.groups.add(g); refresh() });
+$('groups').addEventListener('click', e => { const b = e.target.closest('[data-g]'); if (!b) return; const g = b.dataset.g; const same = st.groups.has(g); st.groups.clear(); if (g && !same) st.groups.add(g); st.brand = ''; refresh() });
+$('brands').addEventListener('click', e => { const b = e.target.closest('[data-b]'); if (!b) return; st.brand = b.dataset.b === st.brand ? '' : b.dataset.b; refresh() });
 $('dates').addEventListener('click', e => { const b = e.target.closest('[data-qi]'); if (!b) return;[st.from, st.to] = qRange(+b.dataset.qi); refresh() });
 $('dFrom').addEventListener('change', e => { st.from = e.target.value; refresh() });
 $('dTo').addEventListener('change', e => { st.to = e.target.value; refresh() });
-$('brand').addEventListener('change', e => { st.brand = e.target.value; refresh() });
 $('clearAll').addEventListener('click', () => { Object.assign(st, { q: '', phone: '', from: '', to: '', brand: '' }); st.groups.clear(); $('q').value = ''; refresh() });
 $('front').addEventListener('click', e => {
-  const b = e.target.closest('[data-p]'); if (b) { st.phone = b.dataset.p; st.groups.clear(); st.brand = ''; refresh(); scrollTo({ top: $('filters').offsetTop, behavior: 'smooth' }) }
+  const b = e.target.closest('[data-p]'); if (b) { st.phone = b.dataset.p; st.groups.clear(); st.brand = ''; refresh(); $('appBody').scrollIntoView({ behavior: 'smooth' }) }
   if (e.target.id === 'backAll') { st.phone = ''; st.q = ''; $('q').value = ''; refresh() }
 });
 $('more').addEventListener('click', loadMore);
@@ -210,7 +213,7 @@ new IntersectionObserver(es => { if (es[0].isIntersecting && !$('more').hidden) 
 function route() {
   if (!me) return;
   const be = location.hash === '#backend';
-  $('backend').hidden = !be; $('front').hidden = be; $('filters').hidden = be; $('searchBand').hidden = be;
+  $('backend').hidden = !be; $('appBody').hidden = be; $('searchBand').hidden = be;
   $('navFront').classList.toggle('on', !be); $('navBack').classList.toggle('on', be);
   $('noEdit').hidden = canEdit; $('beBody').hidden = !canEdit;
   if (be && canEdit) { renderBatches(); picStat(); renderUsers() }
