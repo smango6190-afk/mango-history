@@ -1,0 +1,553 @@
+/* Orders — the Order Desk (what to order for customers and the store, plus embroidered wallets),
+   inside Mango purchase history. Same data and the same server as the old Order Desk page:
+   every action goes to the "orderDesk" server function of the delivery app's database.
+   Signing in to purchase history is enough — no store PIN — and the server records the
+   signed-in worker's name on every order. The wallet maker still works in his Google Sheet. */
+
+const OD_URL = 'https://yngojleiamlfukridgtp.supabase.co/functions/v1/orderDesk';
+
+const $ = id => document.getElementById(id);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const d10 = v => String(v ?? '').replace(/\D/g, '').slice(-10);
+const fmtPhone = v => { const p = d10(v); return p.length === 10 ? `(${p.slice(0, 3)}) ${p.slice(3, 6)}-${p.slice(6)}` : String(v ?? '') };
+const vname = v => String(v || '—').replace(/_/g, ' ');
+const parseD = s => { if (!s) return null; const d = new Date(String(s).replace(/^(\d{4}-\d\d-\d\d) /, '$1T')); return isNaN(d) ? null : d };
+const days = s => { const d = parseD(s); return d ? Math.max(0, Math.floor((Date.now() - d) / 864e5)) : 0 };
+const ageTxt = n => n === 0 ? 'today' : n === 1 ? '1 day' : n + ' days';
+const isStore = r => String(r.phone || '').trim().toUpperCase() === 'STORE';
+const groupBy = (list, key) => { const m = new Map(); for (const r of list) { const k = key(r); if (!m.has(k)) m.set(k, { key: k, items: [] }); m.get(k).items.push(r) } return [...m.values()] };
+const errMsg = e => (e && e.message) || String(e);
+
+const S = {
+  tab: 'overview', data: null, names: {}, sel: new Set(), q: '',
+  draft: [], store: false, custQ: '', cust: null, pq: '',
+  wallets: null, wname: '', wq: '',
+  mmode: 'items', medit: null, mq: '', contacts: null, ccount: 0,
+};
+let started = false, root = null;
+
+/* ---------- server ---------- */
+async function api(fn, ...args) {
+  const sb = window.mh?.sb; if (!sb) throw new Error('Please sign in.');
+  const { data } = await sb.auth.getSession();
+  const token = data?.session?.access_token; if (!token) throw new Error('Please sign in again.');
+  let r;
+  try { r = await fetch(OD_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ph_token: token, fn, args }) }) }
+  catch { throw new Error('No internet connection. Try again.') }
+  const b = await r.json().catch(() => { throw new Error('The server did not answer. Try again.') });
+  if (b && b.ok) return b.result;
+  const m = String(b?.error || 'Something went wrong.');
+  if (/LOGIN_/.test(m)) throw new Error('Your login has expired. Log out and sign in again.');
+  throw new Error(m);
+}
+const custName = p => S.names[d10(p)]?.name || '';
+function setOrders(o) {
+  for (const k of ['toOrder', 'pending', 'received']) if (o[k]) S.data[k] = o[k];
+  if (o.names) Object.assign(S.names, o.names);
+}
+
+/* ---------- toast ---------- */
+function toast(msg, bad) {
+  let t = $('odToast'); if (!t) { t = document.createElement('div'); t.id = 'odToast'; document.body.appendChild(t) }
+  t.textContent = msg; t.className = 'od-toast' + (bad ? ' err' : ''); t.hidden = false;
+  clearTimeout(toast.t); toast.t = setTimeout(() => { t.hidden = true }, bad ? 5000 : 2600);
+}
+const fail = e => { toast(errMsg(e), true); $('odMain')?.classList.remove('busy') };
+
+/* ---------- start ---------- */
+function shell() {
+  root.innerHTML = `
+  <div class="od-top"><h2>Orders</h2><span class="heb">חתן · בר מצוה</span><span class="who">Signed in as <b>${esc(window.mh?.me?.name || '')}</b></span></div>
+  <nav class="od-tabs" id="odTabs">
+    <button class="od-tab" data-t="overview">Overview</button>
+    <button class="od-tab" data-t="new">New order</button>
+    <button class="od-tab" data-t="toorder">To order <span class="od-n" id="nTo">0</span></button>
+    <button class="od-tab" data-t="pending">Pending <span class="od-n" id="nPe">0</span></button>
+    <button class="od-tab" data-t="callback">Call back <span class="od-n" id="nCb">0</span></button>
+    <button class="od-tab" data-t="wallet">Wallets</button>
+    <button class="od-tab" data-t="manage">Manage</button>
+    <button class="od-refresh" id="odRefresh" type="button">↻ Refresh</button>
+  </nav>
+  <div class="od-main" id="odMain"><div class="od-empty">Loading orders…</div></div>
+  <div class="od-bar" id="odBar" hidden><div class="in"><span class="info" id="odSel"></span><span id="odActs" style="display:flex;gap:8px;flex-wrap:wrap"></span></div></div>`;
+  $('odTabs').addEventListener('click', e => {
+    const b = e.target.closest('[data-t]'); if (!b || !S.data) return;
+    S.tab = b.dataset.t; S.sel.clear(); S.q = '';
+    history.replaceState(null, '', '#orders/' + S.tab); render(); scrollTo(0, 0);
+  });
+  $('odRefresh').addEventListener('click', refresh);
+}
+async function boot() {
+  if (!started) { started = true; shell() }
+  const want = location.hash.split('/')[1]; if (want) S.tab = want;
+  if (S.data) { render(); return }
+  try {
+    const d = await api('getDesk');
+    S.data = d; S.names = d.names || {}; loadMaps(d.mapsKey); render();
+  } catch (e) { $('odMain').innerHTML = `<div class="od-empty"><h3>Could not load the orders</h3><p>${esc(errMsg(e))}</p></div>` }
+}
+async function refresh() {
+  if (!S.data) return boot();
+  try { setOrders(await api('getOrdersNamed')); S.sel.clear(); if (S.tab === 'wallet') S.wallets = null; render(); toast('Up to date') } catch (e) { fail(e) }
+}
+async function act(fn, refs, okMsg, extra = []) {
+  $('odMain').classList.add('busy');
+  try { setOrders(await api(fn, refs, ...extra)); S.sel.clear(); $('odMain').classList.remove('busy'); render(); toast(okMsg) } catch (e) { fail(e) }
+}
+// Keep every screen in the store current (every 2 minutes, unless someone is in the middle of something).
+setInterval(() => {
+  if (!S.data || root?.hidden || S.sel.size || ['new', 'wallet', 'manage'].includes(S.tab)) return;
+  api('getOrdersNamed').then(o => { setOrders(o); render() }).catch(() => { });
+}, 120000);
+
+/* ---------- render ---------- */
+function render() {
+  const d = S.data;
+  $('nTo').textContent = d.toOrder.length; $('nPe').textContent = d.pending.length;
+  $('nCb').textContent = groupBy(d.received, r => d10(r.phone) || '—').length;
+  for (const b of root.querySelectorAll('.od-tab')) b.classList.toggle('on', b.dataset.t === S.tab);
+  ({ overview: rOverview, new: rNew, toorder: () => rQueue('toorder'), pending: () => rQueue('pending'), callback: rCallback, wallet: rWallet, manage: rManage }[S.tab] || rOverview)();
+  updateBar();
+}
+const prio = n => n >= 5 ? '<span class="pill hi">High</span>' : n >= 3 ? '<span class="pill mid">Medium</span>' : '<span class="pill">Normal</span>';
+const head = (eye, title, sub) => `<div class="od-head"><div><div class="od-eye">${eye}</div><h3>${title}</h3>${sub ? `<p class="od-sub">${sub}</p>` : ''}</div></div>`;
+
+function rOverview() {
+  const d = S.data, all = d.toOrder.concat(d.pending);
+  const oldest = all.reduce((m, r) => Math.max(m, days(r.date)), 0);
+  const urgent = all.filter(r => days(r.date) >= 3).length;
+  const vendors = groupBy(d.toOrder, r => r.vendor || '—').map(g => ({ ...g, max: g.items.reduce((m, r) => Math.max(m, days(r.date)), 0) })).sort((a, b) => b.max - a.max || b.items.length - a.items.length);
+  const toSet = new Set(d.toOrder);
+  const cust = groupBy(all, r => isStore(r) ? 'STORE' : (d10(r.phone) || '—')).map(g => ({ ...g, max: g.items.reduce((m, r) => Math.max(m, days(r.date)), 0), stage: g.items.some(r => toSet.has(r)) ? 'Needs order' : 'Ordered' })).sort((a, b) => b.max - a.max);
+  const cb = groupBy(d.received, r => d10(r.phone)).length;
+  $('odMain').innerHTML = head(new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' }), 'Where every order stands') +
+    `<div class="od-stats">
+      <button class="od-stat" data-go="toorder"><span class="od-eye">To order</span><b>${d.toOrder.length}</b><small>lines to send to vendors</small></button>
+      <button class="od-stat" data-go="pending"><span class="od-eye">Pending</span><b>${d.pending.length}</b><small>ordered, not arrived</small></button>
+      <button class="od-stat" data-go="callback"><span class="od-eye">Call back</span><b>${cb}</b><small>customers with items in</small></button>
+      <button class="od-stat" data-go="toorder"><span class="od-eye">Oldest open</span><b class="${oldest >= 3 ? 'bad' : ''}">${oldest}<small style="font-size:15px"> days</small></b><small>${urgent} line${urgent === 1 ? '' : 's'} waiting 3+ days</small></button>
+    </div>
+    <div class="od-cols">
+      <section class="od-panel"><h4>Vendors to call <span class="od-n">${vendors.length}</span></h4>${vendors.length ? `<table class="od-tbl"><thead><tr><th>Vendor</th><th class="r">Lines</th><th class="r">Oldest</th><th>Priority</th></tr></thead><tbody>${vendors.map(g => `<tr><td>${esc(vname(g.key))}</td><td class="r">${g.items.length}</td><td class="r">${ageTxt(g.max)}</td><td>${prio(g.max)}</td></tr>`).join('')}</tbody></table>` : '<div class="od-empty">Nothing waiting to be ordered.</div>'}</section>
+      <section class="od-panel"><h4>Customers waiting <span class="od-n">${cust.length}</span></h4>${cust.length ? `<table class="od-tbl"><thead><tr><th>Customer</th><th class="r">Items</th><th>Stage</th><th class="r">Waiting</th></tr></thead><tbody>${cust.map(g => `<tr><td>${g.key === 'STORE' ? '🏪 Store stock' : `${esc(custName(g.key) || 'Unknown')}<br><span class="od-ph">${esc(fmtPhone(g.key))}</span>`}</td><td class="r">${g.items.length}</td><td><span class="pill ${g.stage === 'Ordered' ? 'ok' : 'mid'}">${g.stage}</span></td><td class="r">${ageTxt(g.max)}</td></tr>`).join('')}</tbody></table>` : '<div class="od-empty">No customers are waiting.</div>'}</section>
+    </div>`;
+  for (const b of $('odMain').querySelectorAll('[data-go]')) b.onclick = () => { S.tab = b.dataset.go; history.replaceState(null, '', '#orders/' + S.tab); render() };
+}
+
+/* ---------- customer picker (New order + Wallets) ---------- */
+let cTimer = 0, cSeq = 0;
+function custFieldHtml() {
+  return `<div class="od-field"><label for="odCust">Customer phone or name</label><input type="search" id="odCust" placeholder="845 555 1234 or last name" value="${esc(S.custQ)}" autocomplete="off"></div><div id="odCustInfo"></div>`;
+}
+function bindCust() {
+  const i = $('odCust'); if (!i) return;
+  i.addEventListener('input', () => { S.custQ = i.value; clearTimeout(cTimer); cTimer = setTimeout(drawCust, 220) });
+  drawCust();
+}
+async function drawCust() {
+  const box = $('odCustInfo'); if (!box) return;
+  const q = S.custQ.trim(), dg = d10(q), my = ++cSeq;
+  if (!q) { box.innerHTML = ''; S.cust = null; return }
+  if (q.replace(/\D/g, '').length === 10 || (dg.length === 10 && !/[a-z]/i.test(q))) {
+    if (S.cust && S.cust.phone === dg) { drawCustCard(); return }
+    box.innerHTML = '<p class="od-note">Looking up…</p>';
+    let info = null; try { info = await api('contactInfo', dg) } catch { }
+    if (my !== cSeq) return;
+    S.cust = newCust(dg, info); drawCustCard(); return;
+  }
+  S.cust = null;
+  if (q.replace(/\D/g, '').length < 3 && q.replace(/[^a-z]/gi, '').length < 2) { box.innerHTML = '<p class="od-note">Keep typing…</p>'; return }
+  let hits = [];
+  try { hits = await api('searchContacts', q, 12) } catch (e) { if (my === cSeq) box.innerHTML = `<p class="od-note">${esc(errMsg(e))}</p>`; return }
+  if (my !== cSeq) return;
+  box.innerHTML = hits.length ? `<div class="od-sugg">${hits.map(c => { const p = c[1] || c[2]; return `<button type="button" data-p="${esc(p)}"><span><b>${esc(c[0] || '(no name)')}</b>${c[4] ? `<small>${esc(c[4])}</small>` : ''}</span><span class="od-ph">${esc(fmtPhone(p))}</span></button>` }).join('')}</div>` : '<p class="od-note">No match. Type the full 10-digit number.</p>';
+  for (const b of box.querySelectorAll('[data-p]')) b.onclick = () => { S.custQ = b.dataset.p; $('odCust').value = fmtPhone(b.dataset.p); drawCust() };
+}
+function newCust(p, e) {
+  e = e || {};
+  return { phone: p, fileName: e.name || '', fileEmail: e.email || '', fileAddr: e.address || '', name: '', email: '', address: '', apt: '', editAddr: !e.address, verified: false, mapUrl: '', addrErr: '' };
+}
+function drawCustCard() {
+  const c = S.cust, box = $('odCustInfo'); if (!c || !box) return;
+  const known = c.fileName || c.fileEmail || c.fileAddr;
+  box.innerHTML = `<div class="od-cust">
+    <div class="top"><span class="od-ph" style="font-size:16px;color:var(--ink)">${esc(fmtPhone(c.phone))}</span>${known ? '<span class="pill ok">In contacts</span>' : '<span class="pill mid">New customer</span>'}</div>
+    ${c.fileName ? `<div class="nm">${esc(c.fileName)}</div>` : `<div class="od-field"><label for="odCname">Customer name <span class="opt">(optional)</span></label><input type="text" id="odCname" placeholder="Last name, first name" value="${esc(c.name)}"></div>`}
+    ${c.fileEmail ? `<div class="kv"><span>Email</span><span class="v">${esc(c.fileEmail)}</span></div>` : `<div class="od-field"><label for="odCemail">Email <span class="opt">(optional)</span></label><input type="email" id="odCemail" placeholder="name@example.com" value="${esc(c.email)}"></div>`}
+    ${!c.editAddr ? `<div class="kv"><span>Deliver to</span><span class="v">${esc(c.fileAddr)}</span><button class="od-btn ghost sm" type="button" id="odChAddr">Change</button></div>`
+      : `<div class="od-field"><label for="odAddr">Delivery address <span class="req">REQUIRED</span></label><div class="od-ac"><input type="text" id="odAddr" autocomplete="off" spellcheck="false" placeholder="Start typing, e.g. 16 Bu…" value="${esc(c.address)}"><div class="od-acl" id="odAcl" hidden></div></div><div class="od-addr" id="odAddrState"></div></div>
+         <div class="od-field"><label for="odApt">Apt / Unit <span class="opt">(optional)</span></label><input type="text" id="odApt" placeholder="Unit 201" value="${esc(c.apt)}"></div>
+         ${c.fileAddr ? '<button class="od-btn ghost sm" type="button" id="odKeepAddr">Keep the address on file</button>' : ''}`}
+  </div>`;
+  const on = (id, f) => { const el = $(id); if (el) f(el) };
+  on('odCname', el => el.oninput = () => { c.name = el.value });
+  on('odCemail', el => el.oninput = () => { c.email = el.value });
+  on('odChAddr', el => el.onclick = () => { c.editAddr = true; c.address = ''; c.verified = false; c.addrErr = ''; drawCustCard(); $('odAddr').focus() });
+  on('odKeepAddr', el => el.onclick = () => { c.editAddr = false; drawCustCard() });
+  on('odApt', el => el.oninput = () => { c.apt = el.value });
+  on('odAddr', el => { el.oninput = onAddrInput; el.onkeydown = onAddrKey; el.onblur = () => setTimeout(hideAc, 150); drawAddrState() });
+}
+const fullAddr = c => { const a = c.address.trim(), u = c.apt.trim(); if (!u) return a; const k = a.indexOf(','); return k > 0 ? a.slice(0, k) + ', ' + u + a.slice(k) : a + ', ' + u };
+/** Checks the customer card before saving. Returns an error message, or '' when it is fine. */
+function custProblem() {
+  const c = S.cust;
+  if (!c || c.phone.length !== 10) return "Enter the customer's 10-digit phone number.";
+  if (c.editAddr) {
+    if (!c.address.trim()) { $('odAddr')?.focus(); return 'Enter a delivery address.' }
+    if (!MAPS.off && !c.verified) { $('odAddr')?.focus(); return c.addrErr || 'Pick the delivery address from the Google list to confirm it.' }
+  }
+  const em = c.fileEmail ? '' : c.email.trim();
+  if (em && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)) return 'That email address does not look right.';
+  return '';
+}
+
+/* ---------- Google Maps address lookup (Places API New), same as the old page ---------- */
+const MAPS = { ready: false, off: false, token: null, items: [], idx: -1, center: { lat: 41.1396, lng: -74.0293 } };
+function loadMaps(key) {
+  if (!key) { MAPS.off = true; return }
+  if (window.google?.maps?.importLibrary) { google.maps.importLibrary('places').then(() => { MAPS.ready = true }); return }
+  window.__odMapsReady = () => google.maps.importLibrary('places').then(() => { MAPS.ready = true; drawAddrState() }).catch(() => { MAPS.off = true; drawAddrState() });
+  window.gm_authFailure = () => { MAPS.ready = false; MAPS.off = true; drawAddrState(); toast('Google Maps refused the key on this website. The address can still be typed in full.', true) };
+  const s = document.createElement('script');
+  s.src = 'https://maps.googleapis.com/maps/api/js?key=' + encodeURIComponent(key) + '&loading=async&callback=__odMapsReady&v=weekly';
+  s.async = true; s.onerror = () => { MAPS.off = true; drawAddrState() };
+  document.head.appendChild(s);
+}
+function drawAddrState() {
+  const el = $('odAddrState'), c = S.cust; if (!el || !c) return;
+  if (c.verified) el.innerHTML = '<span class="ok">✓ Verified by Google Maps</span>' + (c.mapUrl ? ` · <a href="${esc(c.mapUrl)}" target="_blank" rel="noopener">View on map</a>` : '');
+  else if (c.addrErr) el.innerHTML = `<span class="warn">${esc(c.addrErr)}</span>`;
+  else if (MAPS.off) el.innerHTML = '<span>Address lookup is off. Type the full address with the house number.</span>';
+  else if (!MAPS.ready) el.innerHTML = '<span>Loading address lookup…</span>';
+  else if (c.address.trim()) el.innerHTML = '<span class="warn">Pick the address from the list to confirm it is real.</span>';
+  else el.innerHTML = '<span>Type the house number and street. Suggestions come from Google Maps.</span>';
+}
+let aTimer = 0;
+function onAddrInput(e) {
+  const c = S.cust; c.address = e.target.value; c.verified = false; c.mapUrl = ''; c.addrErr = ''; drawAddrState();
+  clearTimeout(aTimer); const v = c.address.trim();
+  if (!MAPS.ready || v.length < 2) { hideAc(); return }
+  aTimer = setTimeout(() => fetchSugg(v), 180);
+}
+function fetchSugg(v) {
+  const P = google.maps.places; if (!MAPS.token) MAPS.token = new P.AutocompleteSessionToken();
+  P.AutocompleteSuggestion.fetchAutocompleteSuggestions({ input: v, sessionToken: MAPS.token, locationBias: { center: MAPS.center, radius: 12000 }, origin: MAPS.center, region: 'us' }).then(r => {
+    if (!S.cust || S.cust.address.trim() !== v) return;
+    MAPS.items = (r.suggestions || []).filter(s => s.placePrediction).sort((x, y) => (x.placePrediction.distanceMeters ?? 1e9) - (y.placePrediction.distanceMeters ?? 1e9)).slice(0, 6);
+    MAPS.idx = -1; renderAc();
+  }).catch(e => console.warn(e));
+}
+function hl(t) {
+  if (!t) return ''; const s = t.text || ''; let out = '', p = 0;
+  for (const x of (t.matches || []).slice().sort((a, b) => a.startOffset - b.startOffset)) { out += esc(s.slice(p, x.startOffset)) + '<b>' + esc(s.slice(x.startOffset, x.endOffset)) + '</b>'; p = x.endOffset }
+  return out + esc(s.slice(p));
+}
+function renderAc() {
+  const l = $('odAcl'); if (!l) return;
+  l.innerHTML = (MAPS.items.length ? MAPS.items.map((s, i) => { const p = s.placePrediction; return `<div class="od-aci${i === MAPS.idx ? ' on' : ''}" data-i="${i}"><span>📍</span><span><span>${hl(p.mainText)}</span><small>${esc(p.secondaryText ? p.secondaryText.text : '')}</small></span></div>` }).join('') : '<div class="od-aci">No matching address. Check the spelling.</div>') + '<div class="od-acf">powered by Google</div>';
+  l.hidden = false;
+  for (const d of l.querySelectorAll('[data-i]')) d.onmousedown = ev => { ev.preventDefault(); pickSugg(+d.dataset.i) };
+}
+function hideAc() { const l = $('odAcl'); if (l) l.hidden = true }
+function onAddrKey(e) {
+  const l = $('odAcl'); if (!l || l.hidden || !MAPS.items.length) return;
+  if (e.key === 'ArrowDown') { MAPS.idx = (MAPS.idx + 1) % MAPS.items.length; renderAc(); e.preventDefault() }
+  else if (e.key === 'ArrowUp') { MAPS.idx = (MAPS.idx - 1 + MAPS.items.length) % MAPS.items.length; renderAc(); e.preventDefault() }
+  else if (e.key === 'Enter') { pickSugg(MAPS.idx < 0 ? 0 : MAPS.idx); e.preventDefault() }
+  else if (e.key === 'Escape') hideAc();
+}
+function pickSugg(i) {
+  const c = S.cust, s = MAPS.items[i]; if (!s || !c) return;
+  hideAc(); const place = s.placePrediction.toPlace();
+  place.fetchFields({ fields: ['formattedAddress', 'addressComponents', 'googleMapsURI'] }).then(() => {
+    MAPS.token = null;
+    const hasNum = (place.addressComponents || []).some(a => (a.types || []).includes('street_number'));
+    c.address = String(place.formattedAddress || '').replace(/, (USA|United States)$/, '');
+    const inp = $('odAddr'); if (inp) inp.value = c.address;
+    if (!hasNum) { c.verified = false; c.addrErr = 'That is a street, not a full address. Add the house number and pick again.' }
+    else { c.verified = true; c.addrErr = ''; c.mapUrl = place.googleMapsURI || '' }
+    drawAddrState();
+  }).catch(() => toast('Could not check that address. Try again.', true));
+}
+
+/* ---------- New order ---------- */
+function rNew() {
+  $('odMain').innerHTML = head('Special order', 'New order', 'Each line goes to the To order list with its vendor filled in.') +
+    `<p class="od-note" dir="rtl" style="text-align:right;margin-bottom:12px">נאר אריינלייגען דא זאכן וואס א חתן אדער א בר מצוה דארף</p>
+    <div class="od-two">
+      <div class="od-card">
+        ${S.store ? `<div class="od-field"><label>Order for</label><div class="od-store"><b style="font-size:18px">🏪 For the store (stock)</b><span class="od-note" style="margin:0">No customer, no delivery. Customer orders come first.</span><div><button class="od-btn ghost sm" id="odStoreOff" type="button">Customer order instead</button></div></div></div>`
+      : `<div class="od-row" style="align-items:flex-end"><div style="flex:1">${custFieldHtml().replace('<div id="odCustInfo"></div>', '')}</div><button class="od-btn ghost" id="odStoreOn" type="button" style="margin-bottom:12px" title="Order for the store, no phone needed">🏪 For the store</button></div><div id="odCustInfo"></div>`}
+        <div class="od-field" style="margin-top:16px"><label for="odPq">Find product (item # or description)</label><input type="search" id="odPq" placeholder="e.g. ILMIO, briefs, gartel" value="${esc(S.pq)}" autocomplete="off"></div>
+        <div class="od-results" id="odResults"></div>
+      </div>
+      <div class="od-card"><h4>Order lines <span class="od-n" id="odDc">0</span><button class="od-btn ghost sm" id="odClear" type="button" style="margin-left:auto">Clear</button></h4>
+        <div class="od-draft" id="odDraft"></div>
+        <div style="display:flex;justify-content:flex-end;margin-top:14px"><button class="od-btn" id="odSubmit" type="button">Add to To order</button></div>
+      </div>
+    </div>`;
+  if (S.store) $('odStoreOff').onclick = () => { S.store = false; rNew() };
+  else { $('odStoreOn').onclick = () => { S.store = true; S.custQ = ''; S.cust = null; rNew() }; bindCust() }
+  $('odPq').addEventListener('input', e => { S.pq = e.target.value; drawResults() });
+  $('odClear').onclick = () => { S.draft = []; drawDraft() };
+  $('odSubmit').onclick = submitOrder;
+  drawResults(); drawDraft();
+}
+function drawResults() {
+  const q = S.pq.trim().toLowerCase(), r = $('odResults'), P = S.data.products;
+  if (!q) { r.innerHTML = `<p class="od-note">Type to search ${P.length.toLocaleString()} products.</p>`; return }
+  const words = q.split(/\s+/);
+  const hits = P.filter(p => { const h = (p[0] + ' ' + p[1] + ' ' + p[2]).toLowerCase(); return words.every(w => h.includes(w)) })
+    .sort((a, b) => (a[0].toLowerCase().startsWith(q) ? 0 : 1) - (b[0].toLowerCase().startsWith(q) ? 0 : 1));
+  r.innerHTML = hits.length ? hits.slice(0, 60).map(p => `<button type="button" class="od-prod" data-i="${P.indexOf(p)}"><span><span class="od-id">${esc(p[0])}</span> · ${esc(p[1])}<small>${esc(vname(p[2]))}</small></span><span class="add">+ Add</span></button>`).join('') : `<p class="od-note">No product matches “${esc(S.pq)}”.</p>`;
+  for (const b of r.querySelectorAll('.od-prod')) b.onclick = () => { const p = P[b.dataset.i]; S.draft.push({ id: p[0], desc: p[1], vendor: p[2], qty: 1, size: '', notes: '' }); drawDraft(); toast(p[0] + ' added') };
+}
+function drawDraft() {
+  const d = $('odDraft'); $('odDc').textContent = S.draft.length;
+  if (!S.draft.length) { d.innerHTML = '<div class="od-empty">Search a product and press + Add.</div>'; return }
+  d.innerHTML = S.draft.map((l, i) => `<div class="od-dl"><div class="nm"><span class="od-id">${esc(l.id)}</span> ${esc(l.desc)}<small>${esc(vname(l.vendor))}</small></div>
+    <input type="number" min="1" data-i="${i}" data-k="qty" value="${esc(l.qty)}" aria-label="Quantity">
+    <input type="text" data-i="${i}" data-k="size" value="${esc(l.size)}" placeholder="Size" aria-label="Size">
+    <input type="text" data-i="${i}" data-k="notes" value="${esc(l.notes)}" placeholder="Notes" aria-label="Notes">
+    <button class="od-x" type="button" data-rm="${i}" aria-label="Remove">×</button></div>`).join('');
+  for (const inp of d.querySelectorAll('input')) inp.oninput = () => { S.draft[inp.dataset.i][inp.dataset.k] = inp.value };
+  for (const b of d.querySelectorAll('[data-rm]')) b.onclick = () => { S.draft.splice(+b.dataset.rm, 1); drawDraft() };
+}
+async function submitOrder() {
+  if (!S.draft.length) return toast('Add at least one item first.', true);
+  const btn = $('odSubmit');
+  if (S.store) {
+    const n = S.draft.length; btn.disabled = true;
+    try { setOrders(await api('placeOrder', { worker: window.mh?.me?.name || '', phone: 'STORE', forStore: true, lines: S.draft, customer: null })); S.draft = []; S.pq = ''; S.store = false; render(); toast(`${n} store line${n > 1 ? 's' : ''} added to To order`) }
+    catch (e) { btn.disabled = false; fail(e) }
+    return;
+  }
+  const bad = custProblem(); if (bad) return toast(bad, true);
+  const c = S.cust, em = c.fileEmail ? '' : c.email.trim();
+  const cust = { name: c.fileName ? '' : c.name.trim(), email: em, address: c.editAddr ? fullAddr(c) : '' };
+  const n = S.draft.length; btn.disabled = true;
+  try {
+    setOrders(await api('placeOrder', { worker: window.mh?.me?.name || '', phone: c.phone, lines: S.draft, customer: cust }));
+    const e = S.names[c.phone] || (S.names[c.phone] = { name: '', email: '', address: '' });
+    if (!e.name) e.name = cust.name || c.fileName; if (!e.email) e.email = cust.email || c.fileEmail; if (cust.address || !e.address) e.address = cust.address || c.fileAddr;
+    S.draft = []; S.custQ = ''; S.pq = ''; S.cust = null; render(); toast(`${n} line${n > 1 ? 's' : ''} added to To order`);
+  } catch (e) { btn.disabled = false; fail(e) }
+}
+
+/* ---------- To order / Pending ---------- */
+function rQueue(kind) {
+  const list = kind === 'toorder' ? S.data.toOrder : S.data.pending;
+  const q = S.q.toLowerCase();
+  const shown = list.filter(r => !q || `${r.id} ${r.desc} ${r.vendor} ${r.phone} ${custName(r.phone)} ${r.worker}`.toLowerCase().includes(q));
+  const groups = groupBy(shown, r => r.vendor || '—').sort((a, b) => a.key.localeCompare(b.key));
+  $('odMain').innerHTML = head(kind === 'toorder' ? 'Step 1 · send to vendors' : 'Step 2 · waiting for delivery', kind === 'toorder' ? 'To order' : 'Pending orders',
+    kind === 'toorder' ? 'Select the lines you ordered, then mark them ordered.' : 'Select what arrived and mark it received. It moves to Call back.') +
+    `<div class="od-field" style="max-width:520px"><input type="search" id="odQf" placeholder="Filter by item, vendor, customer or phone" value="${esc(S.q)}"></div>` +
+    (groups.length ? groups.map(g => {
+      g.items.sort((a, b) => isStore(a) - isStore(b)); // customer orders first, store stock last
+      const all = g.items.every(r => S.sel.has(r.row));
+      return `<section class="od-grp"><div class="od-gh"><h4>${esc(vname(g.key))} <span class="od-n">${g.items.length}</span></h4><button class="od-btn ghost sm" type="button" data-all="${esc(g.key)}">${all ? 'Clear' : 'Select all'}</button></div>${g.items.map(lineHtml).join('')}</section>`;
+    }).join('') : `<div class="od-panel"><div class="od-empty">${list.length ? 'No lines match the filter.' : kind === 'toorder' ? 'Nothing to order. New orders appear here.' : 'Nothing pending. Lines you mark ordered appear here.'}</div></div>`);
+  $('odQf').addEventListener('input', e => { S.q = e.target.value; const p = e.target.selectionStart; rQueue(kind); const f = $('odQf'); f.focus(); f.setSelectionRange(p, p) });
+  for (const cb of $('odMain').querySelectorAll('.od-line input')) cb.onchange = () => { const row = cb.closest('.od-line').dataset.row; cb.checked ? S.sel.add(row) : S.sel.delete(row); cb.closest('.od-line').classList.toggle('sel', cb.checked); updateBar() };
+  for (const b of $('odMain').querySelectorAll('[data-all]')) b.onclick = () => {
+    const items = shown.filter(r => (r.vendor || '—') === b.dataset.all), all = items.every(r => S.sel.has(r.row));
+    for (const r of items) all ? S.sel.delete(r.row) : S.sel.add(r.row); rQueue(kind); updateBar();
+  };
+}
+function lineHtml(r) {
+  const n = days(r.date), name = custName(r.phone), on = S.sel.has(r.row);
+  return `<label class="od-line${on ? ' sel' : ''}${isStore(r) ? ' store' : ''}" data-row="${esc(r.row)}"><input type="checkbox" ${on ? 'checked' : ''}>
+    <div style="min-width:0"><div class="t"><span class="od-id">${esc(r.id)}</span> · ${esc(r.desc)}</div><div class="m">
+      <span>Qty <b>${esc(r.qty || 1)}</b></span>${r.size ? `<span>Size <b>${esc(r.size)}</b></span>` : ''}${r.notes ? `<span>Note <b>${esc(r.notes)}</b></span>` : ''}
+      ${isStore(r) ? '<span class="pill">🏪 Store stock</span>' : `<span>${esc(name || 'Customer')} <b>${esc(fmtPhone(r.phone))}</b></span>`}<span>by ${esc(r.worker)}</span></div></div>
+    <div class="od-age${n >= 3 ? ' old' : ''}">${ageTxt(n)}</div></label>`;
+}
+const selected = list => list.filter(r => S.sel.has(r.row)).map(r => ({ row: r.row, id: r.id, date: r.date }));
+function armBtn(b, label, run) {
+  b.onclick = () => {
+    if (b.classList.contains('armed')) { clearTimeout(b.t); run(); return }
+    b.classList.add('armed'); b.textContent = 'Tap again to remove';
+    b.t = setTimeout(() => { b.classList.remove('armed'); b.textContent = label }, 4000);
+  };
+}
+function updateBar() {
+  const bar = $('odBar'), n = S.sel.size;
+  if (!n || (S.tab !== 'toorder' && S.tab !== 'pending') || root.hidden) { bar.hidden = true; return }
+  bar.hidden = false; $('odSel').textContent = `${n} line${n > 1 ? 's' : ''} selected`;
+  if (S.tab === 'toorder') {
+    $('odActs').innerHTML = '<button class="od-btn ghost" id="odDesel" type="button">Clear</button><button class="od-btn danger" id="odRm" type="button">Remove</button><button class="od-btn" id="odGo" type="button">Mark ordered</button>';
+    $('odGo').onclick = () => act('markOrdered', selected(S.data.toOrder), `${n} moved to Pending`);
+    armBtn($('odRm'), 'Remove', () => act('removeLines', selected(S.data.toOrder), `${n} removed`, ['to_order']));
+  } else {
+    $('odActs').innerHTML = '<button class="od-btn ghost" id="odDesel" type="button">Clear</button><button class="od-btn danger" id="odRm" type="button">Remove</button><button class="od-btn ghost" id="odBack" type="button">Back to To order</button><button class="od-btn ok" id="odGo" type="button">Mark received</button>';
+    armBtn($('odRm'), 'Remove', () => act('removeLines', selected(S.data.pending), `${n} removed`, ['pending']));
+    $('odGo').onclick = () => act('markReceived', selected(S.data.pending), `${n} received, ready to call`);
+    $('odBack').onclick = () => act('backToOrder', selected(S.data.pending), `${n} moved back to To order`);
+  }
+  $('odDesel').onclick = () => { S.sel.clear(); render() };
+}
+
+/* ---------- Call back ---------- */
+function rCallback() {
+  const groups = groupBy(S.data.received, r => d10(r.phone) || '—').map(g => ({ ...g, max: g.items.reduce((m, r) => Math.max(m, days(r.received || r.date)), 0) })).sort((a, b) => b.max - a.max);
+  $('odMain').innerHTML = head('Step 3 · items arrived', 'Customers to call back', 'After you call, press Called. It is saved as a completed callback.') +
+    (groups.length ? `<div class="od-cbs">${groups.map((g, i) => `<article class="od-cb"><div><div>${g.max >= 3 ? `<span class="pill hi">${ageTxt(g.max)} since arrival</span>` : `<span class="pill">In ${ageTxt(g.max)}</span>`}</div>
+      <h4>${esc(custName(g.key) || 'Unknown customer')}</h4><div class="phone">${esc(fmtPhone(g.key))}</div></div>
+      <ul>${g.items.map(r => `<li><span class="od-id">${esc(r.id)}</span> ${esc(r.desc)}${r.size ? ' · ' + esc(r.size) : ''}</li>`).join('')}</ul>
+      <div class="row"><button class="od-btn ghost" type="button" data-copy="${esc(g.key)}">Copy number</button><button class="od-btn ok" type="button" data-called="${i}">Called ✓</button></div></article>`).join('')}</div>`
+      : '<div class="od-panel"><div class="od-empty">No one to call. Received items show up here.</div></div>');
+  for (const b of $('odMain').querySelectorAll('[data-copy]')) b.onclick = () => { const t = b.dataset.copy; navigator.clipboard?.writeText(t).then(() => toast('Copied ' + fmtPhone(t)), () => toast(fmtPhone(t))) };
+  for (const b of $('odMain').querySelectorAll('[data-called]')) b.onclick = () => {
+    const g = groups[+b.dataset.called];
+    act('markCalled', g.items.map(r => ({ row: r.row, id: r.id, date: r.date })), 'Saved call to ' + (custName(g.key) || fmtPhone(g.key)), [window.mh?.me?.name || '', custName(g.key), g.key]);
+  };
+}
+
+/* ---------- Wallets ---------- */
+const HEB_ROWS = [['ק', 'ר', 'א', 'ט', 'ו', 'ן', 'ם', 'פ'], ['ש', 'ד', 'ג', 'כ', 'ע', 'י', 'ח', 'ל', 'ך', 'ף'], ['ז', 'ס', 'ב', 'ה', 'נ', 'מ', 'צ', 'ת', 'ץ']];
+// A regular (English) keyboard types Hebrew in the name box, standard Israeli layout.
+const HEB_MAP = { e: 'ק', r: 'ר', t: 'א', y: 'ט', u: 'ו', i: 'ן', o: 'ם', p: 'פ', a: 'ש', s: 'ד', d: 'ג', f: 'כ', g: 'ע', h: 'י', j: 'ח', k: 'ל', l: 'ך', ';': 'ף', z: 'ז', x: 'ס', c: 'ב', v: 'ה', b: 'נ', n: 'מ', m: 'צ', ',': 'ת', '.': 'ץ', "'": '״', w: '׳' };
+function rWallet() {
+  const list = S.wallets || [], q = S.wq.toLowerCase();
+  const shown = list.filter(w => !q || `${w.name} ${w.customer} ${w.phone} ${w.address}`.toLowerCase().includes(q));
+  const waiting = list.filter(w => !w.checked).length;
+  $('odMain').innerHTML = head('Embroidered wallets', 'Wallet orders', "The name goes to the wallet maker's sheet. When the maker ticks it ready, it goes out for delivery by itself.") +
+    `<div class="od-two">
+      <div class="od-card"><h4>New wallet</h4>
+        ${custFieldHtml()}
+        <div class="od-field" style="margin-top:14px"><label for="odWname">Name to embroider <span class="req">REQUIRED</span></label>
+          <input type="text" id="odWname" class="od-wname" dir="auto" placeholder="e.g. שמואל שמעלקי גאלדקלאנג" value="${esc(S.wname)}" inputmode="none" autocomplete="off"></div>
+        <div class="od-kb" id="odKb" dir="rtl">${HEB_ROWS.map(r => `<div class="r">${r.map(k => `<button type="button" class="od-k" data-k="${k}">${k}</button>`).join('')}</div>`).join('')}
+          <div class="r"><button type="button" class="od-k" data-k="״">״</button><button type="button" class="od-k" data-k="׳">׳</button><button type="button" class="od-k" data-k="-">-</button><button type="button" class="od-k space" data-k=" ">רווח · Space</button><button type="button" class="od-k wide" data-act="back">⌫</button><button type="button" class="od-k wide" data-act="clear">Clear</button></div></div>
+        <p class="od-note">Only this name is shown to the wallet maker. Phone and address stay private.</p>
+        <div style="display:flex;justify-content:flex-end;margin-top:10px"><button class="od-btn" id="odWsubmit" type="button">Add wallet</button></div>
+      </div>
+      <div class="od-card"><h4>Wallets <span class="od-n">${list.length}</span> <span class="pill mid">${waiting} with the maker</span></h4>
+        <div class="od-field"><input type="search" id="odWq" placeholder="Search name, customer, phone" value="${esc(S.wq)}"></div>
+        ${S.wallets === null ? '<div class="od-empty">Checking the wallet maker’s sheet…</div>' : shown.length ? `<div class="od-wl">${shown.map(w => {
+          const tone = w.status === 'Sent to delivery' ? 'ok' : w.status === 'Send failed' ? 'hi' : 'mid';
+          const label = w.status === 'Sent to delivery' ? 'Ready · sent to delivery' : w.status === 'Send failed' ? 'Ready · delivery failed' : 'With the maker';
+          return `<div class="od-w"><div style="min-width:0"><div class="wn" dir="auto">${esc(w.name)}</div><div class="m"><span>${esc(w.customer || 'Customer')} <b>${esc(fmtPhone(w.phone))}</b></span><span>${esc(w.address)}</span><span>Added ${esc(w.date)}${w.worker ? ' by ' + esc(w.worker) : ''}</span></div></div><span class="pill ${tone}">${label}</span></div>`;
+        }).join('')}</div>` : `<div class="od-empty">${list.length ? 'No wallets match.' : 'No wallets yet. Add the first one on the left.'}</div>`}
+      </div>
+    </div>`;
+  bindCust();
+  $('odWname').addEventListener('input', e => { S.wname = e.target.value });
+  $('odWq').addEventListener('input', e => { S.wq = e.target.value; const p = e.target.selectionStart; rWallet(); const f = $('odWq'); f.focus(); f.setSelectionRange(p, p) });
+  $('odWsubmit').onclick = submitWallet;
+  bindHebKeyboard();
+  if (S.wallets === null && !rWallet.loading) {
+    rWallet.loading = true;
+    api('getWallets').then(w => { S.wallets = w || []; rWallet.loading = false; if (S.tab === 'wallet') rWallet() }).catch(e => { rWallet.loading = false; S.wallets = []; fail(e); if (S.tab === 'wallet') rWallet() });
+  }
+}
+function bindHebKeyboard() {
+  const inp = $('odWname'), kb = $('odKb'); if (!inp || !kb) return;
+  const put = txt => { const s = inp.selectionStart ?? inp.value.length, e = inp.selectionEnd ?? s; inp.value = inp.value.slice(0, s) + txt + inp.value.slice(e); const p = s + txt.length; inp.setSelectionRange(p, p); S.wname = inp.value };
+  kb.addEventListener('mousedown', e => e.preventDefault()); // keep the cursor in the box
+  kb.addEventListener('click', e => {
+    const b = e.target.closest('.od-k'); if (!b) return;
+    if (b.dataset.act === 'back') { const s = inp.selectionStart, en = inp.selectionEnd; if (s === en && s > 0) { inp.value = inp.value.slice(0, s - 1) + inp.value.slice(en); inp.setSelectionRange(s - 1, s - 1) } else if (s !== en) { inp.value = inp.value.slice(0, s) + inp.value.slice(en); inp.setSelectionRange(s, s) } S.wname = inp.value }
+    else if (b.dataset.act === 'clear') { inp.value = ''; S.wname = '' }
+    else put(b.dataset.k);
+    inp.focus();
+  });
+  inp.addEventListener('keydown', e => { if (e.ctrlKey || e.metaKey || e.altKey) return; const h = HEB_MAP[e.key.toLowerCase()]; if (h) { e.preventDefault(); put(h) } });
+}
+async function submitWallet() {
+  const bad = custProblem(); if (bad) return toast(bad === "Enter the customer's 10-digit phone number." ? 'Pick the customer (10-digit phone).' : bad, true);
+  const nm = S.wname.trim(); if (!nm) { $('odWname').focus(); return toast('Type the name to embroider.', true) }
+  const c = S.cust, addr = c.editAddr ? fullAddr(c) : c.fileAddr;
+  const cust = { name: c.fileName || c.name.trim(), email: c.fileEmail || c.email.trim(), address: addr, saveName: c.fileName ? '' : c.name.trim(), saveEmail: c.fileEmail ? '' : c.email.trim(), saveAddress: c.editAddr ? addr : '' };
+  const btn = $('odWsubmit'); btn.disabled = true;
+  try {
+    S.wallets = await api('addWallet', { worker: window.mh?.me?.name || '', phone: c.phone, customer: cust, embroidery: nm });
+    S.custQ = ''; S.cust = null; S.wname = ''; render(); toast(`Wallet added — "${nm}" is on the maker's sheet`);
+  } catch (e) { btn.disabled = false; fail(e) }
+}
+
+/* ---------- Manage: items and contacts ---------- */
+function rManage() {
+  const mode = S.mmode;
+  $('odMain').innerHTML = head('Lists', 'Manage items and contacts', 'Add, change or remove the products and customers used on the order pages.') +
+    `<div class="od-seg"><button type="button" data-m="items" class="${mode === 'items' ? 'on' : ''}">Items <span class="od-n">${S.data.products.length}</span></button><button type="button" data-m="contacts" class="${mode === 'contacts' ? 'on' : ''}">Contacts <span class="od-n">${S.ccount || '…'}</span></button></div><div id="odMbody"></div>`;
+  for (const b of $('odMain').querySelectorAll('[data-m]')) b.onclick = () => { S.mmode = b.dataset.m; S.medit = null; S.mq = ''; S.contacts = null; rManage() };
+  if (!S.ccount) api('contactCount').then(n => { S.ccount = n; if (S.tab === 'manage') { const el = $('odMain').querySelector('[data-m=contacts] .od-n'); if (el) el.textContent = n.toLocaleString() } }).catch(() => { });
+  mode === 'items' ? mItems() : mContacts();
+}
+const vendorList = () => [...new Set(S.data.products.map(p => p[2]).filter(Boolean))].sort();
+function searchBox(ph) { return `<div class="od-field"><input type="search" id="odMq" placeholder="${ph}" value="${esc(S.mq)}"></div>` }
+function bindSearch(redraw, delay = 0) {
+  const f = $('odMq'); let t = 0;
+  f.addEventListener('input', () => { S.mq = f.value; clearTimeout(t); t = setTimeout(() => { const p = f.selectionStart; redraw(); const g = $('odMq'); if (g) { g.focus(); g.setSelectionRange(p, p) } }, delay) });
+}
+async function busy(btn, p) { btn.disabled = true; try { return await p } catch (e) { fail(e); throw e } finally { btn.disabled = false } }
+function armOne(b, run) { b.onclick = () => { if (b.classList.contains('armed')) { clearTimeout(b.t); run(); return } b.classList.add('armed'); b.textContent = 'Sure?'; b.t = setTimeout(() => { b.classList.remove('armed'); b.textContent = 'Remove' }, 4000) } }
+
+function mItems() {
+  const e = S.medit || {}, q = S.mq.toLowerCase();
+  const list = S.data.products.filter(p => !q || `${p[0]} ${p[1]} ${p[2]}`.toLowerCase().includes(q));
+  const shown = list.slice(0, 300);
+  $('odMbody').innerHTML = `<div class="od-two">
+    <div class="od-card"><h4>${e.oldId ? 'Change item' : 'Add item'}</h4><div class="od-mform">
+      <div class="od-field"><label for="odPid">Item #</label><input type="text" id="odPid" value="${esc(e.item_id || '')}" autocomplete="off"></div>
+      <div class="od-field"><label for="odPven">Vendor</label><input type="text" id="odPven" list="odVlist" value="${esc(vname(e.vendor || '').replace(/^—$/, ''))}" autocomplete="off"><datalist id="odVlist">${vendorList().map(v => `<option value="${esc(vname(v))}">`).join('')}</datalist></div>
+      <div class="od-field full"><label for="odPdesc">Description</label><input type="text" id="odPdesc" value="${esc(e.description || '')}" autocomplete="off"></div>
+      <div class="full od-row" style="justify-content:flex-end">${e.oldId ? '<button class="od-btn ghost" id="odPcancel" type="button">Cancel</button>' : ''}<button class="od-btn" id="odPsave" type="button">${e.oldId ? 'Save changes' : 'Add item'}</button></div>
+    </div></div>
+    <div class="od-card"><h4>Items <span class="od-n">${list.length}</span></h4>${searchBox('Search item #, description or vendor')}
+      ${shown.length ? `<div class="od-mlist">${shown.map((p, i) => `<div class="od-mrow"><div class="g"><div class="t"><span class="od-id">${esc(p[0])}</span> · ${esc(p[1])}</div><div class="m"><span>${esc(vname(p[2]))}</span></div></div><button class="od-btn ghost sm" type="button" data-pe="${i}">Edit</button><button class="od-btn danger sm" type="button" data-pd="${i}">Remove</button></div>`).join('')}</div>${list.length > shown.length ? '<p class="od-note">Showing the first 300. Search to find more.</p>' : ''}` : '<div class="od-empty">No items match.</div>'}
+    </div></div>`;
+  bindSearch(mItems);
+  $('odPsave').onclick = () => {
+    const p = { item_id: $('odPid').value.trim(), description: $('odPdesc').value.trim(), vendor: $('odPven').value.trim(), oldId: e.oldId || '' };
+    if (!p.item_id) { $('odPid').focus(); return toast('Type the item #.', true) }
+    if (!p.vendor) { $('odPven').focus(); return toast('Type the vendor.', true) }
+    busy($('odPsave'), api('saveProduct', p)).then(r => { S.data.products = r.products; S.medit = null; rManage(); toast(e.oldId ? 'Item saved' : `Item ${p.item_id} added`) }, () => { });
+  };
+  if ($('odPcancel')) $('odPcancel').onclick = () => { S.medit = null; mItems() };
+  for (const b of $('odMbody').querySelectorAll('[data-pe]')) b.onclick = () => { const p = shown[+b.dataset.pe]; S.medit = { oldId: p[0], item_id: p[0], description: p[1], vendor: p[2] }; mItems(); scrollTo(0, 0); $('odPdesc').focus() };
+  for (const b of $('odMbody').querySelectorAll('[data-pd]')) armOne(b, () => { const p = shown[+b.dataset.pd]; busy(b, api('deleteProduct', p[0])).then(r => { S.data.products = r.products; rManage(); toast('Removed ' + p[0]) }, () => { }) });
+}
+let mSeq = 0;
+async function mContacts() {
+  const e = S.medit || {};
+  $('odMbody').innerHTML = `<div class="od-two">
+    <div class="od-card"><h4>${e.id ? 'Change contact' : 'Add contact'}</h4><div class="od-mform">
+      <div class="od-field full"><label for="odCn">Name</label><input type="text" id="odCn" value="${esc(e.name || '')}" autocomplete="off"></div>
+      <div class="od-field"><label for="odCp1">Phone</label><input type="tel" id="odCp1" value="${esc(e.p1 ? fmtPhone(e.p1) : '')}" autocomplete="off"></div>
+      <div class="od-field"><label for="odCp2">Second phone</label><input type="tel" id="odCp2" value="${esc(e.p2 ? fmtPhone(e.p2) : '')}" autocomplete="off"></div>
+      <div class="od-field full"><label for="odCem">Email</label><input type="email" id="odCem" value="${esc(e.email || '')}" autocomplete="off"></div>
+      <div class="od-field full"><label for="odCad">Delivery address</label><input type="text" id="odCad" value="${esc(e.address || '')}" autocomplete="off"></div>
+      <div class="full od-row" style="justify-content:flex-end">${e.id ? '<button class="od-btn ghost" id="odCcancel" type="button">Cancel</button>' : ''}<button class="od-btn" id="odCsave" type="button">${e.id ? 'Save changes' : 'Add contact'}</button></div>
+    </div><p class="od-note">Contacts are shared with the delivery app.</p></div>
+    <div class="od-card"><h4>Contacts</h4>${searchBox('Search name, phone, email or address')}<div id="odClist"><div class="od-empty">Loading…</div></div></div></div>`;
+  bindSearch(drawContactList, 250);
+  $('odCsave').onclick = () => {
+    const c = { id: e.id || '', name: $('odCn').value.trim(), phone1: d10($('odCp1').value), phone2: d10($('odCp2').value), email: $('odCem').value.trim(), address: $('odCad').value.trim() };
+    if (!c.name) { $('odCn').focus(); return toast('Type the name.', true) }
+    if (c.phone1.length !== 10) { $('odCp1').focus(); return toast('Phone must be 10 digits.', true) }
+    busy($('odCsave'), api('saveContact', c)).then(() => { S.medit = null; S.ccount = 0; rManage(); toast(e.id ? 'Contact saved' : c.name + ' added') }, () => { });
+  };
+  if ($('odCcancel')) $('odCcancel').onclick = () => { S.medit = null; mContacts() };
+  drawContactList();
+}
+async function drawContactList() {
+  const box = $('odClist'); if (!box) return;
+  const my = ++mSeq; let list = [];
+  try { list = await api('searchContacts', S.mq, 300) } catch (e) { if (my === mSeq) box.innerHTML = `<div class="od-empty">${esc(errMsg(e))}</div>`; return }
+  if (my !== mSeq || !$('odClist')) return;
+  box.innerHTML = list.length ? `<div class="od-mlist">${list.map((c, i) => `<div class="od-mrow"><div class="g"><div class="t">${esc(c[0] || 'No name')}</div><div class="m"><span>${esc(fmtPhone(c[1]))}</span>${c[2] ? `<span>${esc(fmtPhone(c[2]))}</span>` : ''}${c[3] ? `<span>${esc(c[3])}</span>` : ''}${c[4] ? `<span>${esc(c[4])}</span>` : ''}</div></div><button class="od-btn ghost sm" type="button" data-ce="${i}">Edit</button><button class="od-btn danger sm" type="button" data-cd="${i}">Remove</button></div>`).join('')}</div>${list.length >= 300 ? '<p class="od-note">Showing the first 300. Search to find more.</p>' : ''}` : '<div class="od-empty">No contacts match.</div>';
+  for (const b of box.querySelectorAll('[data-ce]')) b.onclick = () => { const c = list[+b.dataset.ce]; S.medit = { id: c[5], name: c[0], p1: c[1], p2: c[2], email: c[3], address: c[4] }; mContacts(); scrollTo(0, 0); $('odCn').focus() };
+  for (const b of box.querySelectorAll('[data-cd]')) armOne(b, () => { const c = list[+b.dataset.cd]; busy(b, api('deleteContact', c[5])).then(() => { S.ccount = 0; drawContactList(); toast('Removed ' + (c[0] || fmtPhone(c[1]))) }, () => { }) });
+}
+
+/* ---------- hook into the app's pages ---------- */
+function show() {
+  root = $('orders'); if (!root || root.hidden || !window.mh?.me) { if ($('odBar')) $('odBar').hidden = true; return }
+  boot();
+}
+addEventListener('mh-route', show);
+addEventListener('mh-ready', show);
+show();

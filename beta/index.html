@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mango purchase history (test)</title>
+<meta name="robots" content="noindex,nofollow">
+<link rel="icon" href="../logo.png">
+<link rel="preconnect" href="https://nzcfshgrbapgeeblusdl.supabase.co">
+<link rel="preconnect" href="https://cdn.jsdelivr.net">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Jost:wght@400;500;600&family=Source+Sans+3:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--brown:#6e625a;--brown2:#544a43;--sand:#efebe7;--sand2:#f7f5f2;--line:#e2dcd6;--ink:#2b2622;--mute:#8a807a;--white:#fff;--acc:#b4632f}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--sand);color:var(--ink);font:16px/1.5 "Source Sans 3",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:Jost,sans-serif;font-weight:500;line-height:1.1;margin:0}
+button,input,select{font:inherit;font-size:16px;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+<link rel="stylesheet" href="orders.css">
+</head>
+<body>
+
+<style>
+#login{min-height:100vh;display:grid;place-items:center;background:var(--brown);padding:16px}
+.lbox{background:#fff;border-radius:22px;padding:30px 28px;width:min(100%,400px);box-shadow:0 24px 70px rgba(0,0,0,.25)}
+.lbox img{display:block;width:200px;max-width:70%;margin:0 auto 6px}
+.lbox p{margin:0 0 18px;color:var(--mute);text-align:center}
+.lbox label{display:block;font-weight:600;font-size:14px;margin:12px 0 6px}
+.lbox select,.lbox input{width:100%;border:1px solid var(--line);border-radius:12px;padding:13px 12px;background:#fff}
+.lbox button{width:100%;margin-top:18px;border:0;border-radius:12px;background:var(--brown);color:#fff;font-weight:600;min-height:52px}
+.lerr{color:#c0392b;font-weight:600;margin-top:10px;min-height:1.4em;text-align:center}
+.uin{border:1px solid var(--line);border-radius:10px;padding:8px;min-height:44px;background:#fff}
+</style>
+<section id="login">
+  <form class="lbox" id="lform" autocomplete="off">
+    <img src="../logo.png" alt="Mango — Mens Basics and Shirts">
+    <p id="lsub">Purchase history</p>
+    <div id="lpick" hidden><label for="luser">User</label><select id="luser"></select></div>
+    <div id="lnew" hidden><label for="lname">Your name</label><input id="lname" maxlength="40"></div>
+    <div id="lpw" hidden><label for="lpass">Password</label><input id="lpass" type="password" autocomplete="current-password"></div>
+    <button type="submit" id="lbtn" hidden>Sign in</button>
+    <div class="lerr" id="lerr">Loading…</div>
+  </form>
+</section>
+
+<style>
+.frame{max-width:1440px;margin:18px auto;background:#fff;border:1px solid var(--line);border-radius:24px;box-shadow:0 10px 40px rgba(60,45,35,.08);overflow:clip}
+@media(max-width:700px){.frame{margin:0;border-radius:0;border:0}}
+header{display:flex;align-items:center;gap:20px;padding:16px 24px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+header .logo{height:52px;width:auto;display:block}
+#searchBand{flex:1;min-width:260px}
+.sbox{display:flex;gap:8px;background:var(--sand2);border:1px solid var(--line);border-radius:14px;padding:5px}
+.sbox input{flex:1;border:0;background:transparent;padding:10px 12px;font-size:18px;outline:0}
+.sbox button{border:0;border-radius:10px;background:var(--brown);color:#fff;padding:0 22px;font-weight:600;min-height:46px}
+#hint{font-size:13px;color:var(--mute);margin:4px 4px 0}
+header nav{display:flex;gap:6px}
+header nav a{color:var(--brown2);text-decoration:none;font-weight:600;padding:10px 14px;border-radius:10px;font-size:15px}
+header nav a.on{background:var(--sand)}
+header nav a:hover{background:var(--sand2)}
+</style>
+<div class="frame" id="hdr" hidden>
+<header>
+  <img class="logo" src="../logo.png" alt="Mango — Mens Basics and Shirts">
+  <div id="searchBand">
+    <form class="sbox" id="sform" autocomplete="off">
+      <input id="q" type="search" inputmode="search" placeholder="Phone number, name, brand or item #" aria-label="Search">
+      <button type="submit">Search</button>
+    </form>
+    <div id="hint">Loading…</div>
+  </div>
+  <nav><a href="#" id="navFront" class="on">Look up</a><a href="#orders" id="navOrders">Orders</a><a href="#backend" id="navBack" hidden>Back end</a><a href="#" id="logout">Log out</a></nav>
+</header>
+
+<style>
+.app{display:grid;grid-template-columns:230px minmax(0,1fr) 230px;min-height:70vh}
+.side{background:var(--sand2);padding:18px 14px;border-right:1px solid var(--line)}
+.side.right{border-right:0;border-left:1px solid var(--line)}
+.side h3{font-size:13px;color:var(--mute);font-family:"Source Sans 3",sans-serif;font-weight:600;margin:0 4px 10px;letter-spacing:.02em}
+.glist{display:flex;flex-direction:column;gap:8px;position:sticky;top:12px}
+.gbtn{display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%;text-align:left;border:1px solid var(--line);background:#fff;border-radius:14px;padding:14px 16px;min-height:52px;font-family:Jost,sans-serif;font-size:17px;font-weight:500;color:var(--ink);transition:background .15s,border-color .15s}
+.gbtn b{font:500 13px "Source Sans 3",sans-serif;color:var(--mute);background:var(--sand2);border-radius:999px;padding:2px 9px}
+.gbtn:hover{border-color:var(--brown)}
+.gbtn.on{background:var(--brown);border-color:var(--brown);color:#fff}
+.gbtn.on b{background:rgba(255,255,255,.18);color:#fff}
+.dlist{display:flex;flex-direction:column;gap:8px}
+.dbtn{border:1px solid var(--line);background:#fff;border-radius:12px;padding:11px 14px;text-align:left;font-weight:600;min-height:46px}
+.dbtn.on{background:var(--brown);color:#fff;border-color:var(--brown)}
+.dfield{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mute);margin-top:12px}
+.dfield input{border:1px solid var(--line);background:#fff;border-radius:10px;padding:9px 10px;min-height:44px;color:var(--ink)}
+.side.off>*{visibility:hidden}
+.clear{margin-top:16px;width:100%;border:0;background:none;color:var(--acc);font-weight:600;min-height:44px}
+@media(max-width:1000px){
+ .app{grid-template-columns:minmax(0,1fr)}
+ .side{border:0;border-bottom:1px solid var(--line);padding:12px}
+ .side.right{border:0;border-bottom:1px solid var(--line);order:-1}
+ #filters{order:-2}
+ .side h3{display:none}
+ .glist,.dlist{flex-direction:row;overflow-x:auto;position:static;scrollbar-width:none}
+ .gbtn,.dbtn{flex:none;width:auto}
+ .dfield{display:none}
+ .clear{display:none}
+ .side.off{display:none}
+}
+</style>
+<div class="app" id="appBody">
+  <aside class="side off" id="filters">
+    <h3>Main groups</h3>
+    <div class="glist" id="groups"></div>
+  </aside>
+
+<style>
+main{padding:18px 22px 50px}
+.brands{display:flex;gap:8px;flex-wrap:wrap;padding-bottom:14px;margin-bottom:14px;border-bottom:1px solid var(--line)}
+.brands .lbl{width:100%;font-family:Jost,sans-serif;font-size:22px;color:var(--brown2);margin-bottom:4px}
+.bchip{border:1px solid var(--line);background:#fff;border-radius:999px;padding:8px 16px;min-height:42px;font-weight:600;color:var(--ink)}
+.bchip b{font-weight:500;color:var(--mute);margin-left:4px}
+.bchip.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+.bchip.on b{color:#d8d0c9}
+.cust{display:flex;gap:16px;align-items:center;flex-wrap:wrap;background:var(--brown);color:#fff;border-radius:18px;padding:18px 22px;margin-bottom:16px}
+.cust h2{font-size:28px}
+.cust .ph{font-size:16px;opacity:.85;margin-top:4px}
+.stats{margin-left:auto;display:flex;gap:24px}
+.stats div{text-align:right}
+.stats strong{display:block;font:500 30px/1 Jost,sans-serif}
+.stats span{font-size:13px;opacity:.8}
+.cust .btn.ghost{background:rgba(255,255,255,.15);color:#fff;border:0}
+.pick{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
+.pick button{border:1px solid var(--line);background:#fff;border-radius:12px;padding:10px 14px;text-align:left;min-height:44px}
+.pick button small{display:block;color:var(--mute)}
+.count{color:var(--mute);font-size:14px;margin:0 0 10px}
+.day{display:flex;align-items:baseline;gap:10px;margin:22px 0 10px;border-bottom:1px solid var(--brown);padding-bottom:6px}
+.day h3{font-size:20px;color:var(--brown2)}
+.day span{color:var(--mute);font-size:14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,190px),1fr));gap:14px}
+.card{background:#fff;border:1px solid var(--line);border-radius:16px;overflow:hidden;display:flex;flex-direction:column;transition:box-shadow .15s}
+.card:hover{box-shadow:0 6px 20px rgba(60,45,35,.1)}
+.pic{aspect-ratio:1/1;background:var(--sand2);display:grid;place-items:center;position:relative}
+.pic img{width:100%;height:100%;object-fit:contain;display:block;background:#fff}
+.pic .ni{font:500 26px Jost,sans-serif;color:#d9d1ca}
+.pic .qty{position:absolute;top:8px;right:8px;background:var(--brown);color:#fff;font-weight:700;border-radius:999px;padding:2px 10px;font-size:14px}
+.info{padding:12px 14px 14px;display:flex;flex-direction:column;gap:6px}
+.item{font:500 19px/1.1 Jost,sans-serif}
+.desc{font-size:14px;color:var(--mute);line-height:1.3}
+.tags{display:flex;flex-wrap:wrap;gap:6px}
+.tag{font-size:14px;font-weight:600;background:var(--sand2);border-radius:8px;padding:3px 9px}
+.tag.size{background:var(--brown);color:#fff}
+.who{font-size:13px;color:var(--mute);border-top:1px solid var(--line);padding-top:6px;margin-top:2px}
+.who button{border:0;background:none;padding:0;color:var(--acc);font-weight:600;font-size:13px;text-decoration:underline}
+.empty{text-align:center;padding:70px 16px;color:var(--mute)}
+.empty h2{color:var(--ink);font-size:26px;margin-bottom:8px}
+.more{display:block;margin:24px auto 0;border:0;background:var(--brown);color:#fff;border-radius:12px;padding:14px 26px;font-weight:600}
+.btn{border:0;border-radius:12px;background:var(--brown);color:#fff;padding:12px 20px;font-weight:600;min-height:44px}
+.btn.ghost{background:transparent;color:var(--acc);border:1px solid var(--line)}
+@media(max-width:600px){main{padding:14px 12px 40px}.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.item{font-size:17px}.stats{margin-left:0}}
+</style>
+  <main id="front">
+    <div class="brands" id="brands"></div>
+    <div id="custBox"></div>
+    <p class="count" id="count"></p>
+    <div id="list"></div>
+    <button class="more" id="more" hidden>Show more</button>
+  </main>
+
+  <aside class="side right off" id="dateSide">
+    <h3>Date</h3>
+    <div class="dlist" id="dates"></div>
+    <label class="dfield">From<input type="date" id="dFrom"></label>
+    <label class="dfield">To<input type="date" id="dTo"></label>
+    <button class="clear" id="clearAll" type="button">Clear all filters</button>
+  </aside>
+</div>
+
+<style>
+#backend{padding:24px 24px 60px;max-width:1100px;margin:0 auto}
+#backend h2{font-size:32px;margin-bottom:6px;color:var(--brown2)}
+.panel{border:1px solid var(--line);border-radius:18px;padding:20px;margin-top:20px;background:#fff}
+.panel h3{font-size:22px;margin-bottom:6px}
+.panel p{margin:4px 0 12px;color:var(--mute)}
+.drop{border:2px dashed var(--line);border-radius:14px;padding:28px;text-align:center;background:var(--sand2)}
+.drop.over{border-color:var(--brown)}
+.map{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,190px),1fr));gap:10px;margin:14px 0}
+.map label{font-size:13px;color:var(--mute);display:flex;flex-direction:column;gap:4px}
+.map select{border:1px solid var(--line);background:#fff;border-radius:10px;padding:8px;min-height:44px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{color:var(--mute);font-weight:600}
+.msg{font-weight:600;margin-top:10px}
+.msg.err{color:#c0392b}
+.bar{height:8px;background:var(--sand2);border-radius:8px;overflow:hidden;margin-top:10px}
+.bar i{display:block;height:100%;background:var(--brown);width:0}
+.miss{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.miss span{font-size:13px;background:var(--sand2);border-radius:8px;padding:3px 8px}
+</style>
+<section id="orders" hidden></section>
+
+<section id="backend" hidden>
+  <h2>Back end</h2>
+  <div id="noEdit" class="panel" hidden><h3>Admins only</h3><p>Ask an admin to change your login to Admin.</p></div>
+  <div id="beBody">
+    <div class="panel">
+      <h3>Upload the weekly Excel sheet</h3>
+      <p>Use the VRP export from <b>CRM → Customers Sales → Details</b> (⋮ → Export). Columns are matched automatically.</p>
+      <div class="drop" id="drop">
+        <p style="color:var(--ink);font-weight:600">Drop the .xlsx / .csv file here</p>
+        <input type="file" id="xfile" accept=".xlsx,.xls,.csv">
+      </div>
+      <div id="mapBox" hidden>
+        <div class="map" id="map"></div>
+        <div class="scroll"><table id="prev"></table></div>
+        <p class="msg" id="prevMsg"></p>
+        <button class="btn" id="saveX">Save to purchase history</button>
+        <div class="bar"><i id="xbar"></i></div>
+      </div>
+      <p class="msg" id="xmsg"></p>
+    </div>
+    <div class="panel">
+      <h3>Uploaded sheets</h3>
+      <div class="scroll"><table id="batches"></table></div>
+    </div>
+    <div class="panel">
+      <h3>Item pictures</h3>
+      <p>Pictures come from VRP or mangomens.com. You can also add your own: pick image files named with the item number (for example <b>12345.jpg</b>).</p>
+      <p id="picStat" style="color:var(--ink);font-weight:600"></p>
+      <button class="btn" id="shopSync" type="button" style="margin-bottom:12px">Get pictures from mangomens.com</button>
+      <input type="file" id="pfiles" accept="image/*" multiple>
+      <div id="incoming" hidden style="margin-top:14px">
+        <p class="msg" id="inMsg"></p>
+        <button class="btn" id="inSave">Save these pictures</button>
+      </div>
+      <div class="bar"><i id="pbar"></i></div>
+      <p class="msg" id="pmsg"></p>
+      <h3 style="font-size:17px;margin-top:16px">Items sold that have no picture yet</h3>
+      <div class="miss" id="miss"></div>
+    </div>
+    <div class="panel">
+      <h3>Logins</h3>
+      <p>Workers can look up purchases. Admins can also upload, edit and manage logins.</p>
+      <div class="scroll"><table id="users"></table></div>
+      <div class="map" style="margin-top:14px">
+        <label>Name<input id="uName" class="uin" maxlength="40"></label>
+        <label>Password (6+ characters)<input id="uPass" class="uin" type="text" autocomplete="off"></label>
+        <label>Role<select id="uRole"><option value="worker">Worker</option><option value="admin">Admin</option></select></label>
+      </div>
+      <button class="btn" id="uAdd">Add login</button>
+      <p class="msg" id="umsg"></p>
+    </div>
+  </div>
+</section>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script type="module" src="app.js?v=7"></script>
+<script type="module" src="orders.js?v=1"></script>
+</body>
+</html>
