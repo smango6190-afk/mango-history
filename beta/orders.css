@@ -198,3 +198,9 @@
 .od-days{width:76px!important;min-height:40px!important;padding:6px 8px!important;text-align:center;margin:0 4px}
 .od-chk{flex-wrap:wrap}
 @media(max-width:700px){.od-wc{grid-template-columns:1fr}}
+/* paid / not paid */
+.od-pay{display:inline-flex;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.od-pay button{border:0;background:#fff;padding:11px 20px;font-weight:600;color:var(--mute);min-height:46px}
+.od-pay button+button{border-left:1px solid var(--line)}
+.od-pay button.on.yes{background:#2f7a52;color:#fff}
+.od-pay button.on.no{background:#b3261e;color:#fff}
