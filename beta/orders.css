@@ -176,3 +176,16 @@
 .od-chk{display:flex;gap:10px;align-items:center;font-weight:600;min-height:44px;cursor:pointer}
 .od-chk input{width:22px;height:22px;accent-color:var(--brown)}
 @media(max-width:560px){.od-wc{grid-template-columns:1fr}}
+/* overview: tap a customer to see all their orders */
+.od-crow{cursor:pointer}
+.od-crow:hover td,.od-crow.open td{background:var(--sand2)}
+.od-car{display:inline-block;width:16px;color:var(--acc);font-size:13px}
+.od-cdet td{padding:0 8px 12px;background:var(--sand2)}
+.od-cbox{border:1px solid var(--line);border-radius:14px;background:#fff;overflow:hidden}
+.od-cadr{padding:8px 12px;font-size:14px;color:var(--ink);border-bottom:1px solid var(--sand)}
+.od-ci{display:flex;justify-content:space-between;gap:10px;padding:10px 12px;border-top:1px solid var(--sand)}
+.od-ci:first-child{border-top:0}
+.od-ci .t{font-weight:600}
+.od-ci .m{display:flex;flex-wrap:wrap;gap:2px 12px;font-size:13px;color:var(--mute)}
+.od-ci .m b{color:var(--ink)}
+.od-cr{display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex:none}

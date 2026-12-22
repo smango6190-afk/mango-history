@@ -143,6 +143,22 @@ function render() {
 const prio = n => n >= 5 ? '<span class="pill hi">High</span>' : n >= 3 ? '<span class="pill mid">Medium</span>' : '<span class="pill">Normal</span>';
 const head = (eye, title, sub) => `<div class="od-head"><div><div class="od-eye">${eye}</div><h3>${title}</h3>${sub ? `<p class="od-sub">${sub}</p>` : ''}</div></div>`;
 
+/** Every item one customer (or the store) is waiting for: to order, ordered, and arrived. */
+function custDetail(key) {
+  const d = S.data, mine = r => key === 'STORE' ? isStore(r) : !isStore(r) && d10(r.phone) === key;
+  const rows = [
+    ...d.toOrder.filter(mine).map(r => ({ r, st: 'Needs order', tone: 'mid', age: days(r.date) })),
+    ...d.pending.filter(mine).map(r => ({ r, st: 'Ordered', tone: 'ok', age: days(r.date) })),
+    ...d.received.filter(mine).map(r => ({ r, st: 'Arrived · call customer', tone: 'hi', age: days(r.received || r.date) })),
+  ];
+  const info = S.names[key];
+  return `<tr class="od-cdet"><td colspan="4"><div class="od-cbox">
+    ${key !== 'STORE' && info?.address ? `<div class="od-cadr">📍 ${esc(info.address)}</div>` : ''}
+    ${rows.map(({ r, st, tone, age }) => `<div class="od-ci"><div style="min-width:0"><div class="t"><span class="od-id">${esc(r.id)}</span> · ${esc(r.desc)}</div>
+      <div class="m"><span>${esc(vname(r.vendor))}</span><span>Qty <b>${esc(r.qty || 1)}</b></span>${r.size ? `<span>Size <b>${esc(r.size)}</b></span>` : ''}${r.notes ? `<span>Note <b>${esc(r.notes)}</b></span>` : ''}<span>by ${esc(r.worker)}</span></div></div>
+      <div class="od-cr"><span class="pill ${tone}">${st}</span><span class="od-age${age >= 3 ? ' old' : ''}">${ageTxt(age)}</span></div></div>`).join('')}
+  </div></td></tr>`;
+}
 function rOverview() {
   const d = S.data, all = d.toOrder.concat(d.pending);
   const oldest = all.reduce((m, r) => Math.max(m, days(r.date)), 0);
@@ -160,9 +176,13 @@ function rOverview() {
     </div>
     <div class="od-cols">
       <section class="od-panel"><h4>Vendors to call <span class="od-n">${vendors.length}</span></h4>${vendors.length ? `<table class="od-tbl"><thead><tr><th>Vendor</th><th class="r">Lines</th><th class="r">Oldest</th><th>Priority</th></tr></thead><tbody>${vendors.map(g => `<tr><td>${esc(vname(g.key))}</td><td class="r">${g.items.length}</td><td class="r">${ageTxt(g.max)}</td><td>${prio(g.max)}</td></tr>`).join('')}</tbody></table>` : '<div class="od-empty">Nothing waiting to be ordered.</div>'}</section>
-      <section class="od-panel"><h4>Customers waiting <span class="od-n">${cust.length}</span></h4>${cust.length ? `<table class="od-tbl"><thead><tr><th>Customer</th><th class="r">Items</th><th>Stage</th><th class="r">Waiting</th></tr></thead><tbody>${cust.map(g => `<tr><td>${g.key === 'STORE' ? '🏪 Store stock' : `${esc(custName(g.key) || 'Unknown')}<br><span class="od-ph">${esc(fmtPhone(g.key))}</span>`}</td><td class="r">${g.items.length}</td><td><span class="pill ${g.stage === 'Ordered' ? 'ok' : 'mid'}">${g.stage}</span></td><td class="r">${ageTxt(g.max)}</td></tr>`).join('')}</tbody></table>` : '<div class="od-empty">No customers are waiting.</div>'}</section>
+      <section class="od-panel"><h4>Customers waiting <span class="od-n">${cust.length}</span></h4>${cust.length ? `<table class="od-tbl"><thead><tr><th>Customer</th><th class="r">Items</th><th>Stage</th><th class="r">Waiting</th></tr></thead><tbody>${cust.map(g => `<tr class="od-crow${S.openCust === g.key ? ' open' : ''}" data-c="${esc(g.key)}" tabindex="0" title="Show this customer's orders"><td><span class="od-car">${S.openCust === g.key ? '▾' : '▸'}</span>${g.key === 'STORE' ? '🏪 Store stock' : `${esc(custName(g.key) || 'Unknown')}<br><span class="od-ph">${esc(fmtPhone(g.key))}</span>`}</td><td class="r">${g.items.length}</td><td><span class="pill ${g.stage === 'Ordered' ? 'ok' : 'mid'}">${g.stage}</span></td><td class="r">${ageTxt(g.max)}</td></tr>${S.openCust === g.key ? custDetail(g.key) : ''}`).join('')}</tbody></table>` : '<div class="od-empty">No customers are waiting.</div>'}</section>
     </div>`;
   for (const b of $('odMain').querySelectorAll('[data-go]')) b.onclick = () => { S.tab = b.dataset.go; history.replaceState(null, '', '#orders/' + S.tab); render() };
+  for (const r of $('odMain').querySelectorAll('.od-crow')) {
+    const go = () => { S.openCust = S.openCust === r.dataset.c ? null : r.dataset.c; rOverview() };
+    r.onclick = go; r.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go() } };
+  }
 }
 
 /* ---------- customer picker (New order + Wallets) ---------- */
