@@ -21,7 +21,7 @@ const errMsg = e => (e && e.message) || String(e);
 const S = {
   tab: 'overview', data: null, names: {}, sel: new Set(), q: '',
   draft: [], store: false, custQ: '', cust: null, pq: '',
-  wallets: null, wname: '', wq: '', paid: null,
+  wallets: null, wname: '', wq: '', paid: null, wtab: 'open', edit: null,
   mmode: 'items', medit: null, mq: '', contacts: null, ccount: 0,
 };
 let started = false, root = null;
@@ -84,7 +84,7 @@ function shell() {
   <div class="od-bar" id="odBar" hidden><div class="in"><span class="info" id="odSel"></span><span id="odActs" style="display:flex;gap:8px;flex-wrap:wrap"></span></div></div>`;
   $('odTabs').addEventListener('click', e => {
     const b = e.target.closest('[data-t]'); if (!b || !S.data) return;
-    S.tab = b.dataset.t; S.sel.clear(); S.q = '';
+    S.tab = b.dataset.t; S.sel.clear(); S.q = ''; S.edit = null;
     history.replaceState(null, '', '#orders/' + S.tab); render(); scrollTo(0, 0);
   });
   $('odRefresh').addEventListener('click', refresh);
@@ -95,7 +95,7 @@ function loadDesk() {
   if (!loading) loading = api('getDesk').then(d => {
     const first = !S.data;
     S.data = d; S.names = Object.assign(S.names || {}, d.names || {}); loadMaps(d.mapsKey); saveCache();
-    if (root && !root.hidden && started) { if (first || !['new', 'wallet', 'manage'].includes(S.tab) && !S.sel.size) render(); else updateCounts() }
+    if (root && !root.hidden && started) { if (first || !['new', 'wallet', 'manage'].includes(S.tab) && !S.sel.size && !S.edit) render(); else updateCounts() }
     return d;
   }).finally(() => { loading = null });
   return loading;
@@ -124,7 +124,7 @@ async function act(fn, refs, okMsg, extra = []) {
 }
 // Keep every screen in the store current (every 2 minutes, unless someone is in the middle of something).
 setInterval(() => {
-  if (!S.data || root?.hidden || S.sel.size || ['new', 'wallet', 'manage'].includes(S.tab)) return;
+  if (!S.data || root?.hidden || S.sel.size || S.edit || ['new', 'wallet', 'manage'].includes(S.tab)) return;
   api('getOrdersNamed').then(o => { setOrders(o); render() }).catch(() => { });
 }, 120000);
 
@@ -409,9 +409,12 @@ function rQueue(kind) {
     (groups.length ? groups.map(g => {
       g.items.sort((a, b) => isStore(a) - isStore(b)); // customer orders first, store stock last
       const all = g.items.every(r => S.sel.has(r.row));
-      return `<section class="od-grp"><div class="od-gh"><h4>${esc(vname(g.key))} <span class="od-n">${g.items.length}</span></h4><button class="od-btn ghost sm" type="button" data-all="${esc(g.key)}">${all ? 'Clear' : 'Select all'}</button></div>${g.items.map(lineHtml).join('')}</section>`;
+      return `<section class="od-grp"><div class="od-gh"><h4>${esc(vname(g.key))} <span class="od-n">${g.items.length}</span></h4><button class="od-btn ghost sm" type="button" data-all="${esc(g.key)}">${all ? 'Clear' : 'Select all'}</button></div>${g.items.map(r => S.edit === r.row ? editHtml(r) : lineHtml(r)).join('')}</section>`;
     }).join('') : `<div class="od-panel"><div class="od-empty">${list.length ? 'No lines match the filter.' : kind === 'toorder' ? 'Nothing to order. New orders appear here.' : 'Nothing pending. Lines you mark ordered appear here.'}</div></div>`);
   $('odQf').addEventListener('input', e => { S.q = e.target.value; const p = e.target.selectionStart; rQueue(kind); const f = $('odQf'); f.focus(); f.setSelectionRange(p, p) });
+  if (S.edit) $('odMain').insertAdjacentHTML('beforeend', `<datalist id="odPids">${S.data.products.slice(0, 3000).map(p => `<option value="${esc(p[0])}">${esc(p[1])}</option>`).join('')}</datalist><datalist id="odVlist2">${vendorList().map(v => `<option value="${esc(vname(v))}">`).join('')}</datalist>`);
+  for (const b of $('odMain').querySelectorAll('[data-edit]')) b.onclick = e => { e.preventDefault(); e.stopPropagation(); S.edit = b.dataset.edit; rQueue(kind) };
+  bindEdit(kind);
   for (const cb of $('odMain').querySelectorAll('.od-line input')) cb.onchange = () => { const row = cb.closest('.od-line').dataset.row; cb.checked ? S.sel.add(row) : S.sel.delete(row); cb.closest('.od-line').classList.toggle('sel', cb.checked); updateBar() };
   for (const b of $('odMain').querySelectorAll('[data-all]')) b.onclick = () => {
     const items = shown.filter(r => (r.vendor || '—') === b.dataset.all), all = items.every(r => S.sel.has(r.row));
@@ -424,7 +427,50 @@ function lineHtml(r) {
     <div style="min-width:0"><div class="t"><span class="od-id">${esc(r.id)}</span> · ${esc(r.desc)}</div><div class="m">
       <span>Qty <b>${esc(r.qty || 1)}</b></span>${r.size ? `<span>Size <b>${esc(r.size)}</b></span>` : ''}${r.notes ? `<span>Note <b>${esc(r.notes)}</b></span>` : ''}
       ${isStore(r) ? '<span class="pill">🏪 Store stock</span>' : `<span>${esc(name || 'Customer')} <b>${esc(fmtPhone(r.phone))}</b></span>`}<span>by ${esc(r.worker)}</span>${!isStore(r) && r.paid === false ? '<span class="pill hi">NOT PAID</span>' : ''}</div></div>
-    <div class="od-age${n >= 3 ? ' old' : ''}">${ageTxt(n)}</div></label>`;
+    <div class="od-lr"><span class="od-age${n >= 3 ? ' old' : ''}">${ageTxt(n)}</span><button type="button" class="od-btn ghost sm" data-edit="${esc(r.row)}">Edit</button></div></label>`;
+}
+/** The edit form shown in place of a line. */
+function editHtml(r) {
+  const c = S.names[d10(r.phone)] || {};
+  return `<div class="od-editl" data-erow="${esc(r.row)}">
+    <div class="od-mform">
+      <div class="od-field"><label>Item #</label><input type="text" data-f="item_id" list="odPids" value="${esc(r.id)}" autocomplete="off"></div>
+      <div class="od-field"><label>Vendor</label><input type="text" data-f="vendor" list="odVlist2" value="${esc(vname(r.vendor).replace(/^—$/, ''))}" autocomplete="off"></div>
+      <div class="od-field full"><label>Description</label><input type="text" data-f="description" value="${esc(r.desc)}" autocomplete="off"></div>
+      <div class="od-field"><label>Qty</label><input type="number" min="1" data-f="qty" value="${esc(r.qty || 1)}"></div>
+      <div class="od-field"><label>Size</label><input type="text" data-f="size" value="${esc(r.size)}"></div>
+      <div class="od-field full"><label>Notes</label><input type="text" data-f="notes" value="${esc(r.notes)}"></div>
+      ${isStore(r) ? '' : `<div class="od-field full"><label>Customer delivery address <span class="opt">— ${esc(custName(r.phone) || fmtPhone(r.phone))}</span></label><input type="text" data-f="address" value="${esc(c.address || '')}" placeholder="House number and street, town" autocomplete="off"></div>`}
+      <div class="full od-row" style="justify-content:flex-end"><button type="button" class="od-btn ghost" data-ecancel="1">Cancel</button><button type="button" class="od-btn" data-esave="1">Save</button></div>
+    </div></div>`;
+}
+function bindEdit(kind) {
+  const box = $('odMain').querySelector('.od-editl'); if (!box) return;
+  const list = kind === 'toorder' ? S.data.toOrder : S.data.pending;
+  const r = list.find(x => x.row === box.dataset.erow); if (!r) { S.edit = null; return }
+  const f = k => box.querySelector(`[data-f="${k}"]`);
+  f('item_id').addEventListener('change', () => {
+    const p = S.data.products.find(p => p[0].toLowerCase() === f('item_id').value.trim().toLowerCase());
+    if (p) { f('item_id').value = p[0]; f('description').value = p[1]; f('vendor').value = vname(p[2]) }
+  });
+  box.querySelector('[data-ecancel]').onclick = () => { S.edit = null; rQueue(kind) };
+  box.querySelector('[data-esave]').onclick = async () => {
+    const btn = box.querySelector('[data-esave]');
+    const vendorTyped = f('vendor').value.trim(), vendor = S.data.products.map(p => p[2]).find(v => vname(v) === vendorTyped) || vendorTyped;
+    const patch = { item_id: f('item_id').value.trim(), description: f('description').value.trim(), vendor, qty: Number(f('qty').value), size: f('size').value.trim(), notes: f('notes').value.trim() };
+    const addrIn = f('address'), oldAddr = (S.names[d10(r.phone)] || {}).address || '', newAddr = addrIn ? addrIn.value.trim() : '';
+    if (addrIn && newAddr !== oldAddr && newAddr && !/^\s*\d/.test(newAddr)) return toast('The address must start with the house number.', true);
+    btn.disabled = true;
+    try {
+      setOrders(await api('editLine', { row: r.row, id: r.id }, patch));
+      if (addrIn && newAddr && newAddr !== oldAddr) {
+        const info = await api('setAddress', r.phone, newAddr);
+        const e = S.names[d10(r.phone)] || (S.names[d10(r.phone)] = { name: '', email: '', address: '' });
+        e.address = (info && info.address) || newAddr; saveCache();
+      }
+      S.edit = null; rQueue(kind); toast('Saved');
+    } catch (e) { btn.disabled = false; fail(e) }
+  };
 }
 const selected = list => list.filter(r => S.sel.has(r.row)).map(r => ({ row: r.row, id: r.id, date: r.date }));
 function armBtn(b, label, run) {
@@ -477,9 +523,11 @@ const HEB_ROWS = [['ק', 'ר', 'א', 'ט', 'ו', 'ן', 'ם', 'פ'], ['ש', 'ד',
 const HEB_MAP = { e: 'ק', r: 'ר', t: 'א', y: 'ט', u: 'ו', i: 'ן', o: 'ם', p: 'פ', a: 'ש', s: 'ד', d: 'ג', f: 'כ', g: 'ע', h: 'י', j: 'ח', k: 'ל', l: 'ך', ';': 'ף', z: 'ז', x: 'ס', c: 'ב', v: 'ה', b: 'נ', n: 'מ', m: 'צ', ',': 'ת', '.': 'ץ', "'": '״', w: '׳' };
 function rWallet() {
   if (rWallet.reload) { rWallet.reload = false; loadWallets() }
-  const list = S.wallets || [], q = S.wq.toLowerCase();
+  const all = S.wallets || [], q = S.wq.toLowerCase();
+  const delivered = all.filter(w => w.delivered), open = all.filter(w => !w.delivered);
+  const list = S.wtab === 'done' ? delivered : open;
   const shown = list.filter(w => !q || `${w.name} ${w.customer} ${w.phone} ${w.address}`.toLowerCase().includes(q));
-  const waiting = list.filter(w => !w.checked).length;
+  const waiting = open.filter(w => !w.checked).length;
   $('odMain').innerHTML = head('Embroidered wallets', 'Wallet orders', "The name goes to the wallet maker's sheet. When the maker ticks it ready, it goes out for delivery by itself.") +
     `<div class="od-two">
       <div class="od-card"><h4>New wallet</h4>
@@ -491,13 +539,14 @@ function rWallet() {
         <p class="od-note">Only this name is shown to the wallet maker. Phone and address stay private.</p>
         <div style="display:flex;justify-content:flex-end;margin-top:10px"><button class="od-btn" id="odWsubmit" type="button">Add wallet</button></div>
       </div>
-      <div class="od-card"><h4>Wallets <span class="od-n">${list.length}</span> <span class="pill mid">${waiting} with the maker</span></h4>
+      <div class="od-card"><h4>Wallets <span class="pill mid">${waiting} with the maker</span></h4>
+        <div class="od-seg"><button type="button" data-wt="open" class="${S.wtab !== 'done' ? 'on' : ''}">Open <span class="od-n">${open.length}</span></button><button type="button" data-wt="done" class="${S.wtab === 'done' ? 'on' : ''}">✓ Delivered <span class="od-n">${delivered.length}</span></button></div>
         <div class="od-field"><input type="search" id="odWq" placeholder="Search name, customer, phone" value="${esc(S.wq)}"></div>
         ${S.wallets === null ? '<div class="od-empty">Checking the wallet maker’s sheet…</div>' : shown.length ? `<div class="od-wl">${shown.map(w => {
-          const tone = w.status === 'Sent to delivery' ? 'ok' : w.status === 'Send failed' ? 'hi' : 'mid';
-          const label = w.status === 'Sent to delivery' ? 'Ready · sent to delivery' : w.status === 'Send failed' ? 'Ready · delivery failed' : 'With the maker';
-          return `<div class="od-w"><div style="min-width:0"><div class="wn" dir="auto">${esc(w.name)}</div><div class="m"><span>${esc(w.customer || 'Customer')} <b>${esc(fmtPhone(w.phone))}</b></span><span>${esc(w.address)}</span><span>Added ${esc(w.date)}${w.worker ? ' by ' + esc(w.worker) : ''}</span></div></div><div class="wr"><span class="pill ${tone}">${label}</span>${w.logRow ? `<button class="od-btn danger sm" type="button" data-wdel="${esc(w.logRow)}" data-sent="${w.status === 'Sent to delivery' ? 1 : 0}">Delete</button>` : ''}</div></div>`;
-        }).join('')}</div>` : `<div class="od-empty">${list.length ? 'No wallets match.' : 'No wallets yet. Add the first one on the left.'}</div>`}
+          const tone = w.delivered ? 'ok' : w.status === 'Sent to delivery' ? 'ok' : w.status === 'Send failed' ? 'hi' : 'mid';
+          const label = w.delivered ? 'Delivered ' + String(w.deliveredAt || '').slice(0, 10) : w.status === 'Sent to delivery' ? 'Ready · sent to delivery' : w.status === 'Send failed' ? 'Ready · delivery failed' : 'With the maker';
+          return `<div class="od-w"><div style="min-width:0"><div class="wn" dir="auto">${esc(w.name)}</div><div class="m"><span>${esc(w.customer || 'Customer')} <b>${esc(fmtPhone(w.phone))}</b></span><span>${esc(w.address)}</span><span>Added ${esc(w.date)}${w.worker ? ' by ' + esc(w.worker) : ''}</span></div></div><div class="wr"><span class="pill ${tone}">${label}</span>${w.logRow && !w.delivered ? `<button class="od-btn danger sm" type="button" data-wdel="${esc(w.logRow)}" data-sent="${w.status === 'Sent to delivery' ? 1 : 0}">Delete</button>` : ''}</div></div>`;
+        }).join('')}</div>` : `<div class="od-empty">${list.length ? 'No wallets match.' : S.wtab === 'done' ? 'No delivered wallets yet.' : 'No open wallets. Delivered ones are under ✓ Delivered.'}</div>`}
       </div>
     </div>
     <div class="od-card" style="margin-top:18px"><h4>📞 Phone call to the wallet maker</h4>
@@ -505,6 +554,7 @@ function rWallet() {
       <div id="odWcall"><p class="od-note">Loading…</p></div>
     </div>`;
   drawWalletCall();
+  for (const b of $('odMain').querySelectorAll('[data-wt]')) b.onclick = () => { S.wtab = b.dataset.wt; rWallet() };
   for (const b of $('odMain').querySelectorAll('[data-wdel]')) b.onclick = () => {
     if (!b.classList.contains('armed')) { b.classList.add('armed'); b.textContent = b.dataset.sent === '1' ? 'Already sent to delivery. Delete anyway?' : 'Tap again to delete'; b.t = setTimeout(() => { b.classList.remove('armed'); b.textContent = 'Delete' }, 5000); return }
     clearTimeout(b.t); b.disabled = true; b.textContent = 'Deleting…';

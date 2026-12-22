@@ -204,3 +204,7 @@
 .od-pay button+button{border-left:1px solid var(--line)}
 .od-pay button.on.yes{background:#2f7a52;color:#fff}
 .od-pay button.on.no{background:#b3261e;color:#fff}
+/* line edit */
+.od-lr{display:flex;flex-direction:column;align-items:flex-end;gap:6px}
+.od-editl{padding:14px 16px;border-top:1px solid var(--sand);background:#fbf7f3;border-left:4px solid var(--acc)}
+.od-editl .od-mform{grid-template-columns:repeat(2,minmax(0,1fr))}
