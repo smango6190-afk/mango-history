@@ -189,3 +189,12 @@
 .od-ci .m{display:flex;flex-wrap:wrap;gap:2px 12px;font-size:13px;color:var(--mute)}
 .od-ci .m b{color:var(--ink)}
 .od-cr{display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex:none}
+/* wallet maker calls: 3 phones, messages, reminder */
+.od-wc{grid-template-columns:repeat(3,minmax(0,1fr));max-width:900px}
+.od-wc .full{grid-column:1/-1}
+.od-ta{width:100%;border:1px solid var(--line);border-radius:12px;padding:10px 12px;font:inherit;font-size:16px;resize:vertical;min-height:80px;background:#fff}
+.od-ta:focus{border-color:var(--brown);outline:0}
+.od-rem{border-top:1px solid var(--line);padding-top:12px}
+.od-days{width:76px!important;min-height:40px!important;padding:6px 8px!important;text-align:center;margin:0 4px}
+.od-chk{flex-wrap:wrap}
+@media(max-width:700px){.od-wc{grid-template-columns:1fr}}

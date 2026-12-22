@@ -487,7 +487,7 @@ function rWallet() {
       </div>
     </div>
     <div class="od-card" style="margin-top:18px"><h4>📞 Phone call to the wallet maker</h4>
-      <p class="od-note" style="margin-top:-6px">When a new wallet is added, the Mango delivery phone number calls these numbers and reads the name. Up to 2 numbers.</p>
+      <p class="od-note" style="margin-top:-6px">When a new wallet is added, the Mango delivery phone number calls these numbers and reads the name. Up to 3 numbers.</p>
       <div id="odWcall"><p class="od-note">Loading…</p></div>
     </div>`;
   drawWalletCall();
@@ -515,14 +515,28 @@ async function drawWalletCall() {
   if (!$('odWcall')) return;
   const p = wcall.phones || [];
   box.innerHTML = `<div class="od-wc">
-    <div class="od-field"><label for="odWp1">Phone 1</label><input type="tel" id="odWp1" placeholder="845 555 1234" value="${esc(p[0] ? fmtPhone(p[0]) : '')}"></div>
-    <div class="od-field"><label for="odWp2">Phone 2 <span class="opt">(optional)</span></label><input type="tel" id="odWp2" placeholder="845 555 1234" value="${esc(p[1] ? fmtPhone(p[1]) : '')}"></div>
-    <label class="od-chk"><input type="checkbox" id="odWon" ${wcall.on !== false ? 'checked' : ''}> Call when a new wallet is added</label>
-    <div class="od-row"><button class="od-btn" type="button" id="odWsave">Save</button><button class="od-btn ghost" type="button" id="odWtest">Test call</button></div>
+    ${[0, 1, 2].map(k => `<div class="od-field"><label for="odWp${k}">Phone ${k + 1}${k ? ' <span class="opt">(optional)</span>' : ''}</label><input type="tel" id="odWp${k}" placeholder="845 555 1234" value="${esc(p[k] ? fmtPhone(p[k]) : '')}"></div>`).join('')}
+    <div class="full">
+      <label class="od-chk"><input type="checkbox" id="odWon" ${wcall.on !== false ? 'checked' : ''}> Call when a new wallet is added</label>
+      <div class="od-field"><label for="odWmsg">What the call says <span class="opt">— write {name} where the wallet name should be read</span></label>
+        <textarea id="odWmsg" class="od-ta" rows="3" maxlength="600">${esc(wcall.newMsg || '')}</textarea></div>
+      <div class="od-row"><button class="od-btn ghost sm" type="button" id="odWtest">▶ Test this call</button></div>
+    </div>
+    <div class="full od-rem">
+      <label class="od-chk"><input type="checkbox" id="odWremOn" ${wcall.remindOn ? 'checked' : ''}> Remind the wallet maker if a wallet is not ready after
+        <input type="number" id="odWdays" min="1" max="60" value="${esc(wcall.remindDays || 7)}" class="od-days"> days</label>
+      <div class="od-field"><label for="odWrem">What the reminder says <span class="opt">— {name} = the wallet name, {days} = how many days ago it was ordered</span></label>
+        <textarea id="odWrem" class="od-ta" rows="3" maxlength="600">${esc(wcall.remindMsg || '')}</textarea></div>
+      <p class="od-note">Reminders are called once a day at about 10 AM, Sunday to Friday (never on Shabbos), until the maker ticks the wallet ready.</p>
+      <div class="od-row"><button class="od-btn ghost sm" type="button" id="odWtest2">▶ Test the reminder</button></div>
+    </div>
+    <div class="full od-row"><button class="od-btn" type="button" id="odWsave">Save</button></div>
   </div>`;
-  const read = () => ({ phones: [$('odWp1').value, $('odWp2').value].filter(v => v.trim()), on: $('odWon').checked });
-  $('odWsave').onclick = () => busy($('odWsave'), api('saveWalletCall', read())).then(r => { wcall = r; drawWalletCall(); toast(r.phones.length ? 'Saved. New wallets will call ' + r.phones.map(fmtPhone).join(' and ') : 'Saved. No phone call will be made.') }, () => { });
-  $('odWtest').onclick = () => busy($('odWtest'), api('saveWalletCall', read()).then(r => { wcall = r; return api('testWalletCall', S.wname || '') })).then(r => toast(`Calling ${r.called} phone${r.called === 1 ? '' : 's'} now`), () => { });
+  const read = () => ({ phones: [0, 1, 2].map(k => $('odWp' + k).value).filter(v => v.trim()), on: $('odWon').checked, newMsg: $('odWmsg').value, remindOn: $('odWremOn').checked, remindDays: Number($('odWdays').value), remindMsg: $('odWrem').value });
+  $('odWsave').onclick = () => busy($('odWsave'), api('saveWalletCall', read())).then(r => { wcall = r; drawWalletCall(); toast(r.phones.length ? 'Saved. New wallets will call ' + r.phones.map(fmtPhone).join(', ') : 'Saved. No phone call will be made.') }, () => { });
+  const test = (btn, kind) => busy(btn, api('saveWalletCall', read()).then(r => { wcall = r; return api('testWalletCall', S.wname || '', kind) })).then(r => toast(`Saved, and calling ${r.called} phone${r.called === 1 ? '' : 's'} now`), () => { });
+  $('odWtest').onclick = () => test($('odWtest'), 'new');
+  $('odWtest2').onclick = () => test($('odWtest2'), 'remind');
 }
 function bindHebKeyboard() {
   const inp = $('odWname'), kb = $('odKb'); if (!inp || !kb) return;
