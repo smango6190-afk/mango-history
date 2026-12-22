@@ -155,3 +155,24 @@
  .od-mform{grid-template-columns:1fr}
  .od-bar .in{padding:10px 12px}
 }
+/* customer card: name, phone, address clearly */
+.od-cust{background:#fff;border:2px solid var(--brown);padding:16px 18px}
+.od-cust .nm{font:500 26px/1.15 Jost,sans-serif;color:var(--ink);margin:2px 0 8px}
+.od-cust .row{display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line);flex-wrap:wrap}
+.od-cust .row .ic{font-size:18px;width:24px;text-align:center}
+.od-cust .row .lb{font-size:13px;font-weight:600;color:var(--mute);min-width:62px;text-transform:uppercase;letter-spacing:.03em}
+.od-cust .row .v{flex:1;font-size:18px;font-weight:600;color:var(--ink);overflow-wrap:anywhere}
+.od-hit{flex-direction:column!important;align-items:stretch!important;gap:4px!important;padding:12px 14px!important}
+.od-hit .hn{font:500 19px Jost,sans-serif;color:var(--ink)}
+.od-hit .hr{display:flex;gap:8px;align-items:baseline;font-size:15px;color:var(--ink)}
+.od-hit .hr i{color:var(--mute)}
+.od-hit .ic{width:20px;text-align:center}
+/* wallets */
+.od-w .wr{display:flex;flex-direction:column;align-items:flex-end;gap:8px;flex:none}
+.od-w .wr .od-btn.armed{max-width:200px;white-space:normal;text-align:center}
+.od-wc{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:end;max-width:640px}
+.od-wc .od-field{margin:0}
+.od-wc .od-chk,.od-wc .od-row{grid-column:1/-1}
+.od-chk{display:flex;gap:10px;align-items:center;font-weight:600;min-height:44px;cursor:pointer}
+.od-chk input{width:22px;height:22px;accent-color:var(--brown)}
+@media(max-width:560px){.od-wc{grid-template-columns:1fr}}

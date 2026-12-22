@@ -44,7 +44,19 @@ const custName = p => S.names[d10(p)]?.name || '';
 function setOrders(o) {
   for (const k of ['toOrder', 'pending', 'received']) if (o[k]) S.data[k] = o[k];
   if (o.names) Object.assign(S.names, o.names);
+  saveCache();
 }
+/* The last lists are kept on this device so Orders opens instantly; fresh data replaces them a moment later.
+   They are removed when the worker logs out. */
+const CKEY = 'mango-orders-cache';
+function saveCache() {
+  try { if (S.data && window.mh?.me) localStorage.setItem(CKEY, JSON.stringify({ who: window.mh.me.name, at: Date.now(), data: S.data, names: S.names, wallets: S.wallets })) } catch { }
+}
+function readCache() {
+  try { const c = JSON.parse(localStorage.getItem(CKEY) || 'null'); if (c && c.who === window.mh?.me?.name && Date.now() - c.at < 7 * 864e5) return c } catch { }
+  return null;
+}
+function clearCache() { try { localStorage.removeItem(CKEY) } catch { } }
 
 /* ---------- toast ---------- */
 function toast(msg, bad) {
@@ -77,18 +89,34 @@ function shell() {
   });
   $('odRefresh').addEventListener('click', refresh);
 }
+let loading = null;
+/** Gets fresh lists from the server (only one request at a time). */
+function loadDesk() {
+  if (!loading) loading = api('getDesk').then(d => {
+    const first = !S.data;
+    S.data = d; S.names = Object.assign(S.names || {}, d.names || {}); loadMaps(d.mapsKey); saveCache();
+    if (root && !root.hidden && started) { if (first || !['new', 'wallet', 'manage'].includes(S.tab) && !S.sel.size) render(); else updateCounts() }
+    return d;
+  }).finally(() => { loading = null });
+  return loading;
+}
 async function boot() {
   if (!started) { started = true; shell() }
   const want = location.hash.split('/')[1]; if (want) S.tab = want;
-  if (S.data) { render(); return }
-  try {
-    const d = await api('getDesk');
-    S.data = d; S.names = d.names || {}; loadMaps(d.mapsKey); render();
-  } catch (e) { $('odMain').innerHTML = `<div class="od-empty"><h3>Could not load the orders</h3><p>${esc(errMsg(e))}</p></div>` }
+  if (!S.data) { const c = readCache(); if (c) { S.data = c.data; S.names = c.names || {}; if (S.wallets === null && c.wallets) S.wallets = c.wallets } }
+  if (S.data) { render(); if (!loading && Date.now() - (boot.at || 0) > 20000) { boot.at = Date.now(); loadDesk().catch(() => { }) } return }
+  try { boot.at = Date.now(); await loadDesk() }
+  catch (e) { $('odMain').innerHTML = `<div class="od-empty"><h3>Could not load the orders</h3><p>${esc(errMsg(e))}</p></div>` }
+}
+/** Start loading as soon as someone signs in, so Orders is ready before it is opened. */
+function preload() {
+  if (!window.mh?.me) return;
+  const c = readCache(); if (c && !S.data) { S.data = c.data; S.names = c.names || {}; if (c.wallets) S.wallets = c.wallets }
+  boot.at = Date.now(); loadDesk().catch(() => { });
 }
 async function refresh() {
   if (!S.data) return boot();
-  try { setOrders(await api('getOrdersNamed')); S.sel.clear(); if (S.tab === 'wallet') S.wallets = null; render(); toast('Up to date') } catch (e) { fail(e) }
+  try { setOrders(await api('getOrdersNamed')); S.sel.clear(); if (S.tab === 'wallet') rWallet.reload = true; render(); toast('Up to date') } catch (e) { fail(e) }
 }
 async function act(fn, refs, okMsg, extra = []) {
   $('odMain').classList.add('busy');
@@ -101,10 +129,13 @@ setInterval(() => {
 }, 120000);
 
 /* ---------- render ---------- */
-function render() {
-  const d = S.data;
+function updateCounts() {
+  const d = S.data; if (!d || !$('nTo')) return;
   $('nTo').textContent = d.toOrder.length; $('nPe').textContent = d.pending.length;
   $('nCb').textContent = groupBy(d.received, r => d10(r.phone) || '—').length;
+}
+function render() {
+  updateCounts();
   for (const b of root.querySelectorAll('.od-tab')) b.classList.toggle('on', b.dataset.t === S.tab);
   ({ overview: rOverview, new: rNew, toorder: () => rQueue('toorder'), pending: () => rQueue('pending'), callback: rCallback, wallet: rWallet, manage: rManage }[S.tab] || rOverview)();
   updateBar();
@@ -160,7 +191,7 @@ async function drawCust() {
   let hits = [];
   try { hits = await api('searchContacts', q, 12) } catch (e) { if (my === cSeq) box.innerHTML = `<p class="od-note">${esc(errMsg(e))}</p>`; return }
   if (my !== cSeq) return;
-  box.innerHTML = hits.length ? `<div class="od-sugg">${hits.map(c => { const p = c[1] || c[2]; return `<button type="button" data-p="${esc(p)}"><span><b>${esc(c[0] || '(no name)')}</b>${c[4] ? `<small>${esc(c[4])}</small>` : ''}</span><span class="od-ph">${esc(fmtPhone(p))}</span></button>` }).join('')}</div>` : '<p class="od-note">No match. Type the full 10-digit number.</p>';
+  box.innerHTML = hits.length ? `<p class="od-note" style="margin-top:0">Tap the customer:</p><div class="od-sugg">${hits.map(c => { const p = c[1] || c[2]; return `<button type="button" class="od-hit" data-p="${esc(p)}"><span class="hn">${esc(c[0] || 'No name on file')}</span><span class="hr"><span class="ic">📞</span><b>${esc(fmtPhone(p))}</b></span><span class="hr"><span class="ic">📍</span>${c[4] ? esc(c[4]) : '<i>No address on file</i>'}</span></button>` }).join('')}</div>` : '<p class="od-note">No match. Type the full 10-digit number.</p>';
   for (const b of box.querySelectorAll('[data-p]')) b.onclick = () => { S.custQ = b.dataset.p; $('odCust').value = fmtPhone(b.dataset.p); drawCust() };
 }
 function newCust(p, e) {
@@ -171,10 +202,12 @@ function drawCustCard() {
   const c = S.cust, box = $('odCustInfo'); if (!c || !box) return;
   const known = c.fileName || c.fileEmail || c.fileAddr;
   box.innerHTML = `<div class="od-cust">
-    <div class="top"><span class="od-ph" style="font-size:16px;color:var(--ink)">${esc(fmtPhone(c.phone))}</span>${known ? '<span class="pill ok">In contacts</span>' : '<span class="pill mid">New customer</span>'}</div>
+    <div class="top"><span class="od-eye">Customer</span>${known ? '<span class="pill ok">✓ Found in contacts</span>' : '<span class="pill mid">New customer</span>'}</div>
     ${c.fileName ? `<div class="nm">${esc(c.fileName)}</div>` : `<div class="od-field"><label for="odCname">Customer name <span class="opt">(optional)</span></label><input type="text" id="odCname" placeholder="Last name, first name" value="${esc(c.name)}"></div>`}
-    ${c.fileEmail ? `<div class="kv"><span>Email</span><span class="v">${esc(c.fileEmail)}</span></div>` : `<div class="od-field"><label for="odCemail">Email <span class="opt">(optional)</span></label><input type="email" id="odCemail" placeholder="name@example.com" value="${esc(c.email)}"></div>`}
-    ${!c.editAddr ? `<div class="kv"><span>Deliver to</span><span class="v">${esc(c.fileAddr)}</span><button class="od-btn ghost sm" type="button" id="odChAddr">Change</button></div>`
+    <div class="row"><span class="ic">📞</span><span class="lb">Phone</span><span class="v">${esc(fmtPhone(c.phone))}</span></div>
+    ${!c.editAddr ? `<div class="row"><span class="ic">📍</span><span class="lb">Address</span><span class="v">${esc(c.fileAddr)}</span><button class="od-btn ghost sm" type="button" id="odChAddr">Change</button></div>` : ''}
+    ${c.fileEmail ? `<div class="row"><span class="ic">✉️</span><span class="lb">Email</span><span class="v">${esc(c.fileEmail)}</span></div>` : `<div class="od-field" style="margin-top:10px"><label for="odCemail">Email <span class="opt">(optional)</span></label><input type="email" id="odCemail" placeholder="name@example.com" value="${esc(c.email)}"></div>`}
+    ${!c.editAddr ? ''
       : `<div class="od-field"><label for="odAddr">Delivery address <span class="req">REQUIRED</span></label><div class="od-ac"><input type="text" id="odAddr" autocomplete="off" spellcheck="false" placeholder="Start typing, e.g. 16 Bu…" value="${esc(c.address)}"><div class="od-acl" id="odAcl" hidden></div></div><div class="od-addr" id="odAddrState"></div></div>
          <div class="od-field"><label for="odApt">Apt / Unit <span class="opt">(optional)</span></label><input type="text" id="odApt" placeholder="Unit 201" value="${esc(c.apt)}"></div>
          ${c.fileAddr ? '<button class="od-btn ghost sm" type="button" id="odKeepAddr">Keep the address on file</button>' : ''}`}
@@ -409,6 +442,7 @@ const HEB_ROWS = [['ק', 'ר', 'א', 'ט', 'ו', 'ן', 'ם', 'פ'], ['ש', 'ד',
 // A regular (English) keyboard types Hebrew in the name box, standard Israeli layout.
 const HEB_MAP = { e: 'ק', r: 'ר', t: 'א', y: 'ט', u: 'ו', i: 'ן', o: 'ם', p: 'פ', a: 'ש', s: 'ד', d: 'ג', f: 'כ', g: 'ע', h: 'י', j: 'ח', k: 'ל', l: 'ך', ';': 'ף', z: 'ז', x: 'ס', c: 'ב', v: 'ה', b: 'נ', n: 'מ', m: 'צ', ',': 'ת', '.': 'ץ', "'": '״', w: '׳' };
 function rWallet() {
+  if (rWallet.reload) { rWallet.reload = false; loadWallets() }
   const list = S.wallets || [], q = S.wq.toLowerCase();
   const shown = list.filter(w => !q || `${w.name} ${w.customer} ${w.phone} ${w.address}`.toLowerCase().includes(q));
   const waiting = list.filter(w => !w.checked).length;
@@ -428,19 +462,47 @@ function rWallet() {
         ${S.wallets === null ? '<div class="od-empty">Checking the wallet maker’s sheet…</div>' : shown.length ? `<div class="od-wl">${shown.map(w => {
           const tone = w.status === 'Sent to delivery' ? 'ok' : w.status === 'Send failed' ? 'hi' : 'mid';
           const label = w.status === 'Sent to delivery' ? 'Ready · sent to delivery' : w.status === 'Send failed' ? 'Ready · delivery failed' : 'With the maker';
-          return `<div class="od-w"><div style="min-width:0"><div class="wn" dir="auto">${esc(w.name)}</div><div class="m"><span>${esc(w.customer || 'Customer')} <b>${esc(fmtPhone(w.phone))}</b></span><span>${esc(w.address)}</span><span>Added ${esc(w.date)}${w.worker ? ' by ' + esc(w.worker) : ''}</span></div></div><span class="pill ${tone}">${label}</span></div>`;
+          return `<div class="od-w"><div style="min-width:0"><div class="wn" dir="auto">${esc(w.name)}</div><div class="m"><span>${esc(w.customer || 'Customer')} <b>${esc(fmtPhone(w.phone))}</b></span><span>${esc(w.address)}</span><span>Added ${esc(w.date)}${w.worker ? ' by ' + esc(w.worker) : ''}</span></div></div><div class="wr"><span class="pill ${tone}">${label}</span>${w.logRow ? `<button class="od-btn danger sm" type="button" data-wdel="${esc(w.logRow)}" data-sent="${w.status === 'Sent to delivery' ? 1 : 0}">Delete</button>` : ''}</div></div>`;
         }).join('')}</div>` : `<div class="od-empty">${list.length ? 'No wallets match.' : 'No wallets yet. Add the first one on the left.'}</div>`}
       </div>
+    </div>
+    <div class="od-card" style="margin-top:18px"><h4>📞 Phone call to the wallet maker</h4>
+      <p class="od-note" style="margin-top:-6px">When a new wallet is added, the Mango delivery phone number calls these numbers and reads the name. Up to 2 numbers.</p>
+      <div id="odWcall"><p class="od-note">Loading…</p></div>
     </div>`;
+  drawWalletCall();
+  for (const b of $('odMain').querySelectorAll('[data-wdel]')) b.onclick = () => {
+    if (!b.classList.contains('armed')) { b.classList.add('armed'); b.textContent = b.dataset.sent === '1' ? 'Already sent to delivery. Delete anyway?' : 'Tap again to delete'; b.t = setTimeout(() => { b.classList.remove('armed'); b.textContent = 'Delete' }, 5000); return }
+    clearTimeout(b.t); b.disabled = true; b.textContent = 'Deleting…';
+    api('deleteWallet', b.dataset.wdel).then(w => { S.wallets = w || []; saveCache(); rWallet(); toast("Wallet deleted and taken off the maker's sheet") }).catch(e => { fail(e); b.disabled = false; b.classList.remove('armed'); b.textContent = 'Delete' });
+  };
   bindCust();
   $('odWname').addEventListener('input', e => { S.wname = e.target.value });
   $('odWq').addEventListener('input', e => { S.wq = e.target.value; const p = e.target.selectionStart; rWallet(); const f = $('odWq'); f.focus(); f.setSelectionRange(p, p) });
   $('odWsubmit').onclick = submitWallet;
   bindHebKeyboard();
-  if (S.wallets === null && !rWallet.loading) {
-    rWallet.loading = true;
-    api('getWallets').then(w => { S.wallets = w || []; rWallet.loading = false; if (S.tab === 'wallet') rWallet() }).catch(e => { rWallet.loading = false; S.wallets = []; fail(e); if (S.tab === 'wallet') rWallet() });
-  }
+  if ((S.wallets === null || !rWallet.fresh) && !rWallet.loading) loadWallets();
+}
+function loadWallets() {
+  rWallet.loading = true;
+  api('getWallets').then(w => { S.wallets = w || []; rWallet.fresh = true; rWallet.loading = false; saveCache(); if (S.tab === 'wallet' && !document.activeElement?.closest?.('#odMain input')) rWallet() })
+    .catch(e => { rWallet.loading = false; if (S.wallets === null) S.wallets = []; fail(e); if (S.tab === 'wallet') rWallet() });
+}
+let wcall = null;
+async function drawWalletCall() {
+  const box = $('odWcall'); if (!box) return;
+  if (!wcall) { try { wcall = await api('getWalletCall') } catch (e) { box.innerHTML = `<p class="od-note">${esc(errMsg(e))}</p>`; return } }
+  if (!$('odWcall')) return;
+  const p = wcall.phones || [];
+  box.innerHTML = `<div class="od-wc">
+    <div class="od-field"><label for="odWp1">Phone 1</label><input type="tel" id="odWp1" placeholder="845 555 1234" value="${esc(p[0] ? fmtPhone(p[0]) : '')}"></div>
+    <div class="od-field"><label for="odWp2">Phone 2 <span class="opt">(optional)</span></label><input type="tel" id="odWp2" placeholder="845 555 1234" value="${esc(p[1] ? fmtPhone(p[1]) : '')}"></div>
+    <label class="od-chk"><input type="checkbox" id="odWon" ${wcall.on !== false ? 'checked' : ''}> Call when a new wallet is added</label>
+    <div class="od-row"><button class="od-btn" type="button" id="odWsave">Save</button><button class="od-btn ghost" type="button" id="odWtest">Test call</button></div>
+  </div>`;
+  const read = () => ({ phones: [$('odWp1').value, $('odWp2').value].filter(v => v.trim()), on: $('odWon').checked });
+  $('odWsave').onclick = () => busy($('odWsave'), api('saveWalletCall', read())).then(r => { wcall = r; drawWalletCall(); toast(r.phones.length ? 'Saved. New wallets will call ' + r.phones.map(fmtPhone).join(' and ') : 'Saved. No phone call will be made.') }, () => { });
+  $('odWtest').onclick = () => busy($('odWtest'), api('saveWalletCall', read()).then(r => { wcall = r; return api('testWalletCall', S.wname || '') })).then(r => toast(`Calling ${r.called} phone${r.called === 1 ? '' : 's'} now`), () => { });
 }
 function bindHebKeyboard() {
   const inp = $('odWname'), kb = $('odKb'); if (!inp || !kb) return;
@@ -545,9 +607,13 @@ async function drawContactList() {
 
 /* ---------- hook into the app's pages ---------- */
 function show() {
-  root = $('orders'); if (!root || root.hidden || !window.mh?.me) { if ($('odBar')) $('odBar').hidden = true; return }
+  root = $('orders');
+  if (!window.mh?.me) { if (S.data || started) { clearCache(); location.reload() } return }
+  if (!root || root.hidden) { if ($('odBar')) $('odBar').hidden = true; return }
   boot();
 }
 addEventListener('mh-route', show);
-addEventListener('mh-ready', show);
+addEventListener('mh-ready', () => { root = $('orders'); preload(); show() });
+// Logging out (on this tab) removes the copy of the lists kept on this device.
+document.addEventListener('click', e => { if (e.target.closest?.('#logout')) clearCache() }, true);
 show();
